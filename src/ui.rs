@@ -1,67 +1,25 @@
 use std::borrow::Cow;
-use std::io::{self, Write};
+use std::collections::HashSet;
+use std::io;
 
 use crate::chat::{Message, Role};
-use base64::{Engine as _, engine::general_purpose::STANDARD};
+use crossterm::clipboard::CopyToClipboard;
+use crossterm::event::{MouseButton, MouseEvent, MouseEventKind};
+use crossterm::execute;
 use ratatui::{
+    Frame,
     buffer::Buffer,
-    layout::{Position, Rect},
+    layout::{Constraint, Layout, Position, Rect},
     style::{Color, Style},
     text::{Line, Span},
-    widgets::{Paragraph, Widget, Wrap},
+    widgets::{Block, Paragraph, Widget, Wrap},
 };
 use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
 
-fn role_label(role: Role) -> &'static str {
-    match role {
-        Role::User => "user: ",
-        Role::Assistant => "assistant: ",
-        Role::Developer => "developer: ",
-    }
-}
-
-fn message_styles(msg: &Message) -> (Style, Style) {
-    match msg {
-        Message::Chat(m) if m.is_error => (
-            Style::default().fg(Color::Red).bold(),
-            Style::default().fg(Color::Red),
-        ),
-        Message::Chat(m) if m.role == Role::User => {
-            (Style::default().fg(Color::Cyan).bold(), Style::default())
-        }
-        Message::Chat(m) if m.role == Role::Assistant => {
-            (Style::default().fg(Color::Green).bold(), Style::default())
-        }
-        Message::ToolCall(_) | Message::ToolOutput(_) => {
-            (Style::default().fg(Color::Magenta).bold(), Style::default())
-        }
-        Message::Thinking(_) | Message::Notice(_) => (
-            Style::default().fg(Color::DarkGray),
-            Style::default().fg(Color::DarkGray),
-        ),
-        Message::Chat(_) => (Style::default().fg(Color::Yellow).bold(), Style::default()),
-    }
-}
-
-fn styled_lines(
-    body: &str,
-    label: Option<(&'static str, Style)>,
-    body_style: Style,
-) -> Vec<Line<'static>> {
-    let mut lines = Vec::new();
-    for (j, row) in body.split('\n').enumerate() {
-        let mut spans: Vec<Span<'static>> = Vec::new();
-        if j == 0
-            && let Some((text, style)) = label
-        {
-            spans.push(Span::styled(text, style));
-        }
-        spans.extend(bold_spans(row, body_style));
-        lines.push(Line::from(spans));
-    }
-    lines.push(Line::default());
-    lines
-}
+const WHEEL_LINES: u16 = 3;
+const INPUT_BORDER_ROWS: u16 = 2;
+const SELECT_BG: Color = Color::DarkGray;
+const CLIPBOARD_LIMIT: usize = 32 * 1024;
 
 fn collapsed_preview(output: &str) -> Cow<'_, str> {
     let total = output.lines().count();
@@ -74,36 +32,65 @@ fn collapsed_preview(output: &str) -> Cow<'_, str> {
     }
 }
 
-fn message_lines(msg: &Message) -> Vec<Line<'static>> {
-    if matches!(msg, Message::Chat(m) if m.role == Role::Developer) {
-        return Vec::new();
+fn source_text(msg: &Message) -> &str {
+    match msg {
+        Message::Chat(m) => &m.text,
+        Message::Thinking(t) => &t.text,
+        Message::ToolCall(call) => &call.arguments,
+        Message::ToolOutput(out) => &out.output,
+        Message::Notice(text) => text,
     }
-    let (label_style, body_style) = message_styles(msg);
-    let (label, body) = match msg {
-        Message::Chat(m) => (role_label(m.role), Cow::Borrowed(m.text.as_str())),
-        Message::Thinking(t) => (
-            "thinking: ",
-            if t.expanded {
-                Cow::Borrowed(t.text.as_str())
+}
+
+fn message_lines(msg: &Message, expanded: bool, from: usize) -> Vec<Line<'static>> {
+    let plain = Style::default();
+    let dim = plain.fg(Color::DarkGray);
+    let tool = plain.fg(Color::Magenta).bold();
+    let collapsible = |text| {
+        if expanded {
+            Cow::Borrowed(text)
+        } else {
+            collapsed_preview(text)
+        }
+    };
+    let (label, label_style, body_style, body) = match msg {
+        Message::Chat(m) if m.role == Role::Developer => return Vec::new(),
+        Message::Chat(m) => {
+            let (label, color) = match m.role {
+                Role::User => ("user: ", Color::Cyan),
+                _ => ("assistant: ", Color::Green),
+            };
+            let text = Cow::Borrowed(m.text.as_str());
+            if m.is_error {
+                let red = plain.fg(Color::Red);
+                (label, red.bold(), red, text)
             } else {
-                collapsed_preview(&t.text)
-            },
-        ),
+                (label, plain.fg(color).bold(), plain, text)
+            }
+        }
+        Message::Thinking(t) => ("thinking: ", dim, dim, collapsible(&t.text)),
         Message::ToolCall(call) => (
             "tool: ",
+            tool,
+            plain,
             Cow::Owned(format!("{} {}", call.name, call.arguments)),
         ),
-        Message::ToolOutput(out) => (
-            "tool result: ",
-            if out.expanded {
-                Cow::Borrowed(out.output.as_str())
-            } else {
-                collapsed_preview(&out.output)
-            },
-        ),
-        Message::Notice(text) => ("notice: ", Cow::Borrowed(text.as_str())),
+        Message::ToolOutput(out) => ("tool result: ", tool, plain, collapsible(&out.output)),
+        Message::Notice(text) => ("notice: ", dim, dim, Cow::Borrowed(text.as_str())),
     };
-    styled_lines(&body, Some((label, label_style)), body_style)
+    let mut lines: Vec<Line> = body[from..]
+        .split('\n')
+        .map(|row| Line::from(bold_spans(row, body_style)))
+        .collect();
+    if from == 0 {
+        lines[0].spans.insert(0, Span::styled(label, label_style));
+    }
+    lines.push(Line::default());
+    lines
+}
+
+pub fn emphasis(text: &str) -> String {
+    format!("*{text}*")
 }
 
 fn bold_spans(text: &str, style: Style) -> Vec<Span<'static>> {
@@ -138,145 +125,51 @@ fn bold_spans(text: &str, style: Style) -> Vec<Span<'static>> {
     spans
 }
 
-fn wrapped_rows(line: &Line, width: usize) -> usize {
-    Paragraph::new(line.clone())
-        .wrap(Wrap { trim: true })
-        .line_count(width.max(1) as u16)
-}
-
 #[derive(Default)]
 pub struct ConversationView {
-    pub lines: Vec<Line<'static>>,
-    pub row_counts: Vec<usize>,
-    pub total_rows: usize,
-    msg_rows: Vec<usize>,
-    rendered: usize,
+    layout: Vec<Vec<(Line<'static>, usize)>>,
+    tail_text: String,
     width: u16,
-    tail_text: Option<String>,
-    tail_lines: usize,
-}
-
-fn source_text(msg: &Message) -> &str {
-    match msg {
-        Message::Chat(m) => &m.text,
-        Message::Thinking(t) => &t.text,
-        Message::ToolCall(call) => &call.arguments,
-        Message::ToolOutput(out) => &out.output,
-        Message::Notice(text) => text,
-    }
+    expanded: HashSet<usize>,
+    scroll: u16,
+    scroll_max: u16,
+    follow: bool,
+    area: Rect,
+    selection: Option<Selection>,
+    selection_rows: Vec<String>,
+    dragging: bool,
+    dragged: bool,
 }
 
 impl ConversationView {
-    pub fn sync(&mut self, messages: &[Message], width: u16) {
-        let stable = width == self.width && messages.len() == self.rendered;
-        self.width = width;
-        let grew = messages.last().is_some_and(|m| {
-            self.tail_text
-                .as_ref()
-                .is_some_and(|tail| source_text(m).starts_with(tail.as_str()))
-        });
-        if stable && grew {
-            let msg = messages.last().unwrap();
-            if self
-                .tail_text
-                .as_ref()
-                .is_some_and(|tail| source_text(msg) == tail.as_str())
-            {
-                return;
+    fn render(&mut self, frame: &mut Frame, area: Rect, messages: &[Message]) {
+        self.area = area;
+        self.sync(messages, area.width);
+        self.clamp_scroll(area.height);
+        self.render_lines(area, frame.buffer_mut());
+        self.selection_rows = match &self.selection {
+            Some(selection) => {
+                let rows = extract_rows(frame.buffer_mut(), area);
+                highlight_selection(frame.buffer_mut(), area, selection, &rows);
+                rows
             }
-            self.patch_tail(msg);
-            return;
-        }
-        self.rebuild(messages);
+            None => Vec::new(),
+        };
     }
 
-    fn rebuild(&mut self, messages: &[Message]) {
-        self.lines.clear();
-        self.row_counts.clear();
-        self.msg_rows.clear();
-        self.total_rows = 0;
-        self.rendered = messages.len();
-        self.tail_lines = 0;
-        for m in messages.iter() {
-            self.tail_lines = self.append_message(m);
-        }
-        self.tail_text = messages.last().map(|m| source_text(m).to_string());
-    }
-
-    fn view_width(&self) -> usize {
-        self.width.max(1) as usize
-    }
-
-    fn append_message(&mut self, msg: &Message) -> usize {
-        let width = self.view_width();
-        let lines = message_lines(msg);
-        let rows: Vec<usize> = lines.iter().map(|l| wrapped_rows(l, width)).collect();
-        self.total_rows += rows.iter().sum::<usize>();
-        self.msg_rows.push(rows.iter().sum());
-        self.lines.extend_from_slice(&lines);
-        self.row_counts.extend(rows);
-        lines.len()
-    }
-
-    pub fn message_at(&self, row: usize) -> Option<usize> {
-        let mut start = 0;
-        for (i, &count) in self.msg_rows.iter().enumerate() {
-            if row < start + count {
-                return Some(i);
-            }
-            start += count;
-        }
-        None
-    }
-
-    pub fn invalidate(&mut self) {
-        self.tail_text = None;
-    }
-
-    fn patch_tail(&mut self, msg: &Message) {
-        let width = self.view_width();
-        let drawn = self.tail_lines;
-        let removed: usize = self.row_counts[self.row_counts.len() - drawn..]
-            .iter()
-            .sum();
-        self.lines.truncate(self.lines.len() - drawn);
-        self.row_counts.truncate(self.row_counts.len() - drawn);
-        self.total_rows -= removed;
-        self.msg_rows.pop();
-        let lines = message_lines(msg);
-        let rows: Vec<usize> = lines.iter().map(|l| wrapped_rows(l, width)).collect();
-        self.total_rows += rows.iter().sum::<usize>();
-        self.tail_lines = lines.len();
-        self.msg_rows.push(rows.iter().sum());
-        self.lines.extend_from_slice(&lines);
-        self.row_counts.extend(rows);
-        let text = source_text(msg);
-        match self.tail_text.as_mut() {
-            Some(tail) => tail.push_str(&text[tail.len()..]),
-            None => self.tail_text = Some(text.to_string()),
-        }
-    }
-}
-
-pub struct Conversation<'a> {
-    pub lines: &'a [Line<'static>],
-    pub rows: &'a [usize],
-    pub scroll: u16,
-}
-
-impl Widget for Conversation<'_> {
-    fn render(self, area: Rect, buf: &mut Buffer) {
-        let mut idx = 0;
+    fn render_lines(&self, area: Rect, buf: &mut Buffer) {
         let mut skip = self.scroll as usize;
         let mut y = 0;
-        while idx < self.lines.len() {
-            if skip >= self.rows[idx] {
-                skip -= self.rows[idx];
-                idx += 1;
+        for (line, rows) in self.layout.iter().flatten() {
+            if skip >= *rows {
+                skip -= rows;
                 continue;
             }
-            let visible = (self.rows[idx] - skip).min((area.height - y) as usize) as u16;
-            Paragraph::new(self.lines[idx].clone())
+            if y >= area.height {
+                break;
+            }
+            let visible = (rows - skip).min((area.height - y) as usize) as u16;
+            Paragraph::new(line.clone())
                 .wrap(Wrap { trim: true })
                 .scroll((skip as u16, 0))
                 .render(
@@ -289,36 +182,290 @@ impl Widget for Conversation<'_> {
                     buf,
                 );
             y += visible;
-            if y >= area.height {
-                break;
-            }
-            idx += 1;
             skip = 0;
         }
     }
+
+    pub fn scroll_up(&mut self, amount: u16) {
+        let next = self.scroll.saturating_sub(amount);
+        if next < self.scroll {
+            self.follow = false;
+            self.scroll = next;
+        }
+    }
+
+    pub fn scroll_down(&mut self, amount: u16) {
+        self.scroll = self.scroll.saturating_add(amount);
+        if self.scroll >= self.scroll_max {
+            self.scroll = self.scroll_max;
+            self.follow = true;
+        }
+    }
+
+    pub fn page_up(&mut self) {
+        self.scroll_up(self.area.height.max(1));
+    }
+
+    pub fn page_down(&mut self) {
+        self.scroll_down(self.area.height.max(1));
+    }
+
+    fn clamp_scroll(&mut self, height: u16) {
+        let total_rows: usize = self.layout.iter().flatten().map(|(_, rows)| rows).sum();
+        self.scroll_max = total_rows
+            .saturating_sub(height as usize)
+            .min(u16::MAX as usize) as u16;
+        if self.follow {
+            self.scroll = self.scroll_max;
+        } else {
+            self.scroll = self.scroll.min(self.scroll_max);
+        }
+    }
+
+    pub fn has_selection(&self) -> bool {
+        self.selection.is_some()
+    }
+
+    pub fn clear_selection(&mut self) {
+        self.selection = None;
+    }
+
+    pub fn copy_selection(&mut self) {
+        let Some(selection) = self.selection.take() else {
+            return;
+        };
+        let text = selection.text(&self.selection_rows);
+        if !text.is_empty() {
+            let text = &text[..text.floor_char_boundary(CLIPBOARD_LIMIT)];
+            let _ = execute!(io::stdout(), CopyToClipboard::to_clipboard_from(text));
+        }
+    }
+
+    pub fn on_mouse(&mut self, mouse: MouseEvent, messages: &[Message]) -> bool {
+        let over = self.area.contains(Position::new(mouse.column, mouse.row));
+        let pos = self.position(mouse.column, mouse.row);
+        match mouse.kind {
+            MouseEventKind::ScrollUp if over => {
+                self.selection = None;
+                self.scroll_up(WHEEL_LINES);
+            }
+            MouseEventKind::ScrollDown if over => {
+                self.selection = None;
+                self.scroll_down(WHEEL_LINES);
+            }
+            MouseEventKind::Down(MouseButton::Left) => {
+                self.dragging = over;
+                self.dragged = false;
+                self.selection = over.then_some(Selection {
+                    anchor: pos,
+                    focus: pos,
+                });
+            }
+            MouseEventKind::Drag(MouseButton::Left) if self.dragging => {
+                self.dragged = true;
+                if let Some(selection) = &mut self.selection {
+                    selection.focus = pos;
+                }
+            }
+            MouseEventKind::Up(MouseButton::Left) => {
+                if self.dragging && !self.dragged {
+                    self.selection = None;
+                    self.toggle_at(pos.y, messages);
+                }
+                self.dragging = false;
+            }
+            MouseEventKind::Down(MouseButton::Right) if self.has_selection() => {
+                self.copy_selection();
+            }
+            _ => return false,
+        }
+        true
+    }
+
+    fn position(&self, column: u16, row: u16) -> Position {
+        let area = self.area;
+        Position::new(
+            column
+                .saturating_sub(area.x)
+                .min(area.width.saturating_sub(1)),
+            row.saturating_sub(area.y)
+                .min(area.height.saturating_sub(1)),
+        )
+    }
+
+    fn toggle_at(&mut self, y: u16, messages: &[Message]) {
+        let row = y as usize + self.scroll as usize;
+        let mut end = 0;
+        let hit = self.layout.iter().position(|lines| {
+            end += lines.iter().map(|(_, rows)| rows).sum::<usize>();
+            row < end
+        });
+        let Some(index) = hit else {
+            return;
+        };
+        let Some(msg @ (Message::ToolOutput(_) | Message::Thinking(_))) = messages.get(index)
+        else {
+            return;
+        };
+        if !self.expanded.remove(&index) {
+            self.expanded.insert(index);
+        }
+        self.layout[index] = self.layout_message(msg, index, 0);
+    }
+
+    fn sync(&mut self, messages: &[Message], width: u16) {
+        let stable = width == self.width && messages.len() == self.layout.len();
+        if messages.len() != self.layout.len() {
+            self.follow = true;
+        }
+        self.width = width;
+        let tail = messages.last().map_or("", source_text);
+        if stable && tail.starts_with(&self.tail_text) {
+            if let Some(msg) = messages.last()
+                && tail.len() > self.tail_text.len()
+            {
+                self.grow_tail(msg, messages.len() - 1);
+            }
+            return;
+        }
+        self.layout.clear();
+        for (index, msg) in messages.iter().enumerate() {
+            self.layout.push(self.layout_message(msg, index, 0));
+        }
+        self.tail_text = tail.to_string();
+    }
+
+    fn grow_tail(&mut self, msg: &Message, index: usize) {
+        let appendable = match msg {
+            Message::Chat(_) => true,
+            Message::Thinking(_) => self.expanded.contains(&index),
+            _ => false,
+        };
+        let from = if appendable {
+            self.tail_text.rfind('\n').map_or(0, |i| i + 1)
+        } else {
+            0
+        };
+        let fresh = self.layout_message(msg, index, from);
+        let lines = &mut self.layout[index];
+        let stale = if from == 0 { lines.len() } else { 2 };
+        lines.truncate(lines.len().saturating_sub(stale));
+        lines.extend(fresh);
+        self.tail_text
+            .push_str(&source_text(msg)[self.tail_text.len()..]);
+    }
+
+    fn layout_message(
+        &self,
+        msg: &Message,
+        index: usize,
+        from: usize,
+    ) -> Vec<(Line<'static>, usize)> {
+        message_lines(msg, self.expanded.contains(&index), from)
+            .into_iter()
+            .map(|line| {
+                let rows = Paragraph::new(line.clone())
+                    .wrap(Wrap { trim: true })
+                    .line_count(self.width.max(1));
+                (line, rows)
+            })
+            .collect()
+    }
 }
 
-const SELECT_BG: Color = Color::DarkGray;
+pub struct Screen<'a> {
+    pub messages: &'a [Message],
+    pub input: &'a str,
+    pub cursor: usize,
+    pub quit_pending: bool,
+    pub popup: Option<(&'a [String], usize)>,
+}
+
+pub fn draw(frame: &mut Frame, view: &mut ConversationView, screen: Screen) {
+    let inner = frame.area();
+    let input_width = inner.width.saturating_sub(2) as usize;
+    let terminal_height = inner.height.max(3);
+    let rows = input_rows(screen.input, input_width)
+        .max(1)
+        .min(terminal_height as usize) as u16;
+    let input_height = (rows + INPUT_BORDER_ROWS).min(terminal_height);
+    let [conv_area, input_area] =
+        Layout::vertical([Constraint::Min(1), Constraint::Length(input_height)]).areas(inner);
+
+    view.render(frame, conv_area, screen.messages);
+    if let Some((items, selected)) = screen.popup {
+        draw_popup(frame, conv_area, items, selected);
+    }
+
+    let input_block = if screen.quit_pending {
+        Block::bordered().title(" (press ctrl+c again to quit) ")
+    } else if view.has_selection() {
+        Block::bordered().title(" (y or right-click: copy, esc: clear) ")
+    } else {
+        Block::bordered()
+    };
+    frame.render_widget(&input_block, input_area);
+    let input_inner = input_block.inner(input_area);
+    if input_inner.width == 0 || input_inner.height == 0 {
+        return;
+    }
+
+    let (input_lines, cursor_row, cursor_col) = input_view(
+        screen.input,
+        screen.cursor,
+        input_inner.width as usize,
+        input_inner.height as usize,
+    );
+    frame.render_widget(Paragraph::new(input_lines), input_inner);
+    frame.set_cursor_position(Position::new(
+        input_inner.x + cursor_col,
+        input_inner.y + cursor_row,
+    ));
+}
+
+fn draw_popup(frame: &mut Frame, conv_area: Rect, items: &[String], selected: usize) {
+    let cap = items.len().min(conv_area.height.saturating_sub(2) as usize);
+    if cap == 0 {
+        return;
+    }
+    let start = (selected + 1).saturating_sub(cap);
+    let visible = &items[start..start + cap];
+    let width = visible
+        .iter()
+        .map(|m| m.width() + 4)
+        .max()
+        .expect("visible is non-empty")
+        .min(conv_area.width as usize) as u16;
+    let height = (cap + 2) as u16;
+    let area = Rect {
+        x: conv_area.x,
+        y: conv_area.bottom().saturating_sub(height),
+        width,
+        height,
+    };
+    let lines: Vec<Line> = visible
+        .iter()
+        .enumerate()
+        .map(|(i, m)| {
+            let style = if start + i == selected {
+                Style::default().bg(Color::DarkGray).bold()
+            } else {
+                Style::default()
+            };
+            Line::styled(format!(" {m} "), style)
+        })
+        .collect();
+    frame.render_widget(Paragraph::new(lines).block(Block::bordered()), area);
+}
 
 #[derive(Clone, Copy)]
-pub struct Selection {
+struct Selection {
     anchor: Position,
     focus: Position,
 }
 
 impl Selection {
-    pub fn new(pos: Position) -> Self {
-        Self {
-            anchor: pos,
-            focus: pos,
-        }
-    }
-
-    pub fn drag_to(&mut self, pos: Position) {
-        self.focus = pos;
-    }
-
-    pub fn text(&self, rows: &[String]) -> String {
+    fn text(&self, rows: &[String]) -> String {
         let (lo, hi) = self.ordered();
         let mut parts = Vec::new();
         for y in lo.y..=hi.y {
@@ -352,12 +499,6 @@ fn selection_span(lo: Position, hi: Position, y: u16) -> (usize, usize) {
     } else {
         (0, usize::MAX)
     }
-}
-
-pub fn update_selection(buf: &mut Buffer, area: Rect, sel: &Selection) -> Vec<String> {
-    let rows = extract_rows(buf, area);
-    highlight_selection(buf, area, sel, &rows);
-    rows
 }
 
 fn extract_rows(buf: &Buffer, area: Rect) -> Vec<String> {
@@ -404,16 +545,6 @@ fn char_index(row: &str, col: usize) -> usize {
     row.len()
 }
 
-const CLIPBOARD_LIMIT: usize = 32 * 1024;
-
-pub fn copy_to_clipboard(text: &str) {
-    let truncated = &text[..text.floor_char_boundary(CLIPBOARD_LIMIT)];
-    let encoded = STANDARD.encode(truncated);
-    let mut stdout = io::stdout().lock();
-    let _ = write!(stdout, "\x1b]52;c;{encoded}\x07");
-    let _ = stdout.flush();
-}
-
 fn wrap_segments(line: &str, width: usize) -> Vec<(usize, usize)> {
     let width = width.max(1);
     let mut segs = Vec::new();
@@ -447,62 +578,39 @@ fn wrap_segments(line: &str, width: usize) -> Vec<(usize, usize)> {
     segs
 }
 
-pub fn input_rows(input: &str, width: usize) -> usize {
+fn input_rows(input: &str, width: usize) -> usize {
     input
         .split('\n')
         .map(|l| wrap_segments(l, width).len())
         .sum()
 }
 
-pub fn input_view<'a>(
-    input: &'a str,
+fn input_view(
+    input: &str,
     cursor: usize,
     avail_w: usize,
     avail_h: usize,
-) -> (Vec<Line<'a>>, u16, u16) {
-    let width = avail_w.max(1);
+) -> (Vec<Line<'_>>, u16, u16) {
     let avail_h = avail_h.max(1);
-
-    let lines: Vec<&str> = input.split('\n').collect();
-    let segs: Vec<Vec<(usize, usize)>> = lines.iter().map(|l| wrap_segments(l, width)).collect();
-
-    let mut line_idx = 0;
-    let mut col = cursor;
-    while line_idx + 1 < lines.len() && col > lines[line_idx].chars().count() {
-        col -= lines[line_idx].chars().count() + 1;
-        line_idx += 1;
-    }
-    let text = lines[line_idx];
-    let cur_byte = text.char_indices().nth(col).map_or(text.len(), |(b, _)| b);
-    let line_segs = &segs[line_idx];
-    let si = line_segs
-        .iter()
-        .position(|&(_, e)| cur_byte < e)
-        .unwrap_or(line_segs.len() - 1);
-    let rows_before: usize = segs[..line_idx].iter().map(|v| v.len()).sum();
-    let cursor_row = rows_before + si;
-    let cursor_col = text[line_segs[si].0..cur_byte].width();
-
-    let total_rows: usize = segs.iter().map(|v| v.len()).sum();
-    let top = total_rows.saturating_sub(avail_h).min(cursor_row);
-
-    let mut out = Vec::new();
-    let mut cursor_pos = (0usize, cursor_col);
-    let mut abs_row = 0;
-    'rows: for (li, text) in lines.iter().enumerate() {
-        for &(s, e) in &segs[li] {
-            if abs_row >= top + avail_h {
-                break 'rows;
-            }
-            if abs_row >= top {
-                if abs_row == cursor_row {
-                    cursor_pos = (out.len(), cursor_col);
-                }
-                out.push(Line::from(&text[s..e]));
-            }
-            abs_row += 1;
+    let mut rows = Vec::new();
+    let (mut cursor_row, mut cursor_col) = (0, 0);
+    let mut line_start = 0;
+    for line in input.split('\n') {
+        let segs = wrap_segments(line, avail_w);
+        if (line_start..=line_start + line.len()).contains(&cursor) {
+            let at = cursor - line_start;
+            let seg = segs
+                .iter()
+                .position(|&(_, end)| at < end)
+                .unwrap_or(segs.len() - 1);
+            cursor_row = rows.len() + seg;
+            cursor_col = line[segs[seg].0..at].width();
         }
+        rows.extend(segs.into_iter().map(|(s, e)| Line::from(&line[s..e])));
+        line_start += line.len() + 1;
     }
-    let cursor_col = cursor_pos.1.min(avail_w.saturating_sub(1));
-    (out, cursor_pos.0 as u16, cursor_col as u16)
+    let top = rows.len().saturating_sub(avail_h).min(cursor_row);
+    let rows = rows.into_iter().skip(top).take(avail_h).collect();
+    let cursor_col = cursor_col.min(avail_w.saturating_sub(1));
+    (rows, (cursor_row - top) as u16, cursor_col as u16)
 }
