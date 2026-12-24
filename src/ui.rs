@@ -139,6 +139,7 @@ pub struct ConversationView {
     selection_rows: Vec<String>,
     dragging: bool,
     dragged: bool,
+    last_scroll: u16,
 }
 
 impl ConversationView {
@@ -220,6 +221,13 @@ impl ConversationView {
         } else {
             self.scroll = self.scroll.min(self.scroll_max);
         }
+        let delta = self.last_scroll as i64 - self.scroll as i64;
+        self.last_scroll = self.scroll;
+        if delta != 0 && let Some(selection) = &mut self.selection {
+            let shift = |y: u16| (y as i64 + delta).max(0) as u16;
+            selection.anchor.y = shift(selection.anchor.y);
+            selection.focus.y = shift(selection.focus.y);
+        }
     }
 
     pub fn has_selection(&self) -> bool {
@@ -245,14 +253,8 @@ impl ConversationView {
         let over = self.area.contains(Position::new(mouse.column, mouse.row));
         let pos = self.position(mouse.column, mouse.row);
         match mouse.kind {
-            MouseEventKind::ScrollUp if over => {
-                self.selection = None;
-                self.scroll_up(WHEEL_LINES);
-            }
-            MouseEventKind::ScrollDown if over => {
-                self.selection = None;
-                self.scroll_down(WHEEL_LINES);
-            }
+            MouseEventKind::ScrollUp if over => self.scroll_up(WHEEL_LINES),
+            MouseEventKind::ScrollDown if over => self.scroll_down(WHEEL_LINES),
             MouseEventKind::Down(MouseButton::Left) => {
                 self.dragging = over;
                 self.dragged = false;
