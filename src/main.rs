@@ -73,9 +73,9 @@ fn push_skills_listing(chat: &mut Chat, skills: &SkillRegistry, inject: bool) {
     if !skills.has_skills() {
         chat.notice(skills.empty_listing());
     } else if inject {
-        chat.push_message(Role::Developer, skills.listing(str::to_string), Vec::new());
+        chat.push_message(Role::Developer, skills.listing(), Vec::new());
     } else {
-        chat.notice(skills.listing(ui::emphasis));
+        chat.notice(skills.listing());
     }
     for diagnostic in skills.diagnostics() {
         chat.notice(diagnostic.clone());

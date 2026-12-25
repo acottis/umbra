@@ -57,26 +57,18 @@ impl SkillRegistry {
         !self.skills.is_empty()
     }
 
-    pub fn listing(&self, emphasize: impl Fn(&str) -> String) -> String {
+    pub fn listing(&self) -> String {
         let mut skills: Vec<&Skill> = self.skills.values().collect();
         skills.sort_by_key(|skill| skill.group.as_str());
-        let mut out = String::from("# skills\n");
-        let mut group = "";
+        let mut out = String::from("# Skills\n");
         for skill in skills {
-            if skill.group != group {
-                group = &skill.group;
-                let _ = writeln!(out, "  {group}");
-            }
-            let _ = writeln!(
+            let _ = write!(
                 out,
-                "    {} — {}",
-                emphasize(&skill.name),
+                "## {}\n**Path:** `{}`\n{}\n",
+                skill.name,
+                skill.dir.display(),
                 skill.description
             );
-        }
-        if !self.activated.is_empty() {
-            let active: Vec<String> = self.activated.iter().map(|name| emphasize(name)).collect();
-            let _ = writeln!(out, "active: {}", active.join(", "));
         }
         out.trim_end().to_string()
     }

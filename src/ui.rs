@@ -120,10 +120,6 @@ fn message_lines(msg: &Message, expanded: bool, from: usize) -> Vec<Line<'static
     lines
 }
 
-pub fn emphasis(text: &str) -> String {
-    format!("*{text}*")
-}
-
 fn bold_spans(text: &str, style: Style) -> Vec<Span<'static>> {
     let bold = style.bold();
     let mut spans = Vec::new();
