@@ -9,7 +9,7 @@ use async_openai::{
     types::responses::{
         CreateResponse, CreateResponseArgs, EasyInputContent, EasyInputMessage, FunctionCallOutput,
         FunctionCallOutputItemParam, FunctionTool, InputContent, InputImageContent, InputItem,
-        InputParam, InputTextContent, Item, OutputItem, Reasoning, ReasoningItem,
+        InputParam, InputTextContent, Item, OutputItem, ReasoningItem,
         ResponseStreamEvent, SummaryPart, SummaryTextContent, Tool,
     },
 };
@@ -144,10 +144,7 @@ impl LlmClient {
             .model(self.model.clone())
             .input(build_input(messages))
             .tools(tools.iter().map(provider_tool).collect::<Vec<_>>())
-            .reasoning(Reasoning {
-                effort: Some(self.effort.clone()),
-                ..Default::default()
-            })
+            .reasoning(self.effort.clone())
             .build();
         run_stream(self.client.clone(), request, emit)
     }
@@ -196,12 +193,7 @@ where
             }
             ResponseStreamEvent::ResponseOutputItemDone(done) => {
                 if let OutputItem::FunctionCall(call) = done.item {
-                    emit(StreamEvent::ToolCall(ToolCall {
-                        call_id: call.call_id,
-                        name: call.name,
-                        arguments: call.arguments,
-                        ..Default::default()
-                    }));
+                    emit(StreamEvent::ToolCall(call));
                 }
             }
             ResponseStreamEvent::ResponseFailed(failed) => {
