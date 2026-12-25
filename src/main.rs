@@ -1,5 +1,6 @@
 mod chat;
 mod client;
+mod clipboard;
 mod command;
 mod input;
 mod skills;
@@ -9,7 +10,7 @@ mod ui;
 
 use std::io;
 
-use chat::{Chat, Role};
+use chat::{Chat, Image, Role};
 use client::{EffortError, LlmClient};
 use command::{ArgSource, Command, Completer};
 use crossterm::event::{
@@ -63,6 +64,7 @@ struct App {
     skills: SkillRegistry,
     tools: ToolRegistry,
     turn: Turn,
+    pending_images: Vec<Image>,
     quit_pending: bool,
     running: bool,
 }
@@ -71,7 +73,7 @@ fn push_skills_listing(chat: &mut Chat, skills: &SkillRegistry, inject: bool) {
     if !skills.has_skills() {
         chat.notice(skills.empty_listing());
     } else if inject {
-        chat.push_message(Role::Developer, skills.listing(str::to_string));
+        chat.push_message(Role::Developer, skills.listing(str::to_string), Vec::new());
     } else {
         chat.notice(skills.listing(ui::emphasis));
     }
@@ -94,6 +96,7 @@ impl App {
             skills,
             tools: ToolRegistry::new(),
             turn: Turn::new(),
+            pending_images: Vec::new(),
             quit_pending: false,
             running: true,
         }
@@ -112,6 +115,7 @@ impl App {
                 messages: self.chat.messages(),
                 input: self.input.text(),
                 cursor: self.input.cursor(),
+                pending: &self.pending_images,
                 quit_pending: self.quit_pending,
                 popup: self.completer.current(),
             },
@@ -133,8 +137,9 @@ impl App {
             }
         }
         if key.code == KeyCode::Char('c') && key.modifiers.contains(KeyModifiers::CONTROL) {
-            if !self.input.is_empty() {
+            if !self.input.is_empty() || !self.pending_images.is_empty() {
                 self.input.clear();
+                self.pending_images.clear();
             } else if self.quit_pending {
                 self.running = false;
             } else {
@@ -173,6 +178,7 @@ impl App {
             KeyCode::End => self.input.line_end(),
             KeyCode::Tab => self.completer.accept(&mut self.input),
             KeyCode::Char('w') if ctrl => self.input.delete_word_left(),
+            KeyCode::Char('v') if ctrl => self.paste_image(),
             KeyCode::PageUp => self.view.page_up(),
             KeyCode::PageDown => self.view.page_down(),
             KeyCode::Char(c)
@@ -187,16 +193,26 @@ impl App {
     fn submit(&mut self) {
         let text = self.input.text().trim().to_string();
         let command = command::parse(&text);
-        if text.is_empty() || (self.chat.is_streaming() && command.is_none()) {
+        if (text.is_empty() && self.pending_images.is_empty())
+            || (self.chat.is_streaming() && command.is_none())
+        {
             return;
         }
         self.input.commit(&text);
         match command {
             Some(command) => self.run_command(command),
             None => {
-                self.chat.push_message(Role::User, text);
+                let images = std::mem::take(&mut self.pending_images);
+                self.chat.push_message(Role::User, text, images);
                 self.turn.start(&mut self.chat, &self.llm, &self.tools);
             }
+        }
+    }
+
+    fn paste_image(&mut self) {
+        match clipboard::image() {
+            Some(image) => self.pending_images.push(image),
+            None => self.chat.notice("no image in clipboard".to_string()),
         }
     }
 
@@ -206,13 +222,14 @@ impl App {
             Command::Clear => {
                 self.turn.cancel(&mut self.chat);
                 self.chat.clear();
+                self.pending_images.clear();
                 self.view = ConversationView::default();
                 self.skills.reset_activations();
                 push_skills_listing(&mut self.chat, &self.skills, true);
             }
             Command::ListSkills => push_skills_listing(&mut self.chat, &self.skills, false),
             Command::ActivateSkill(Some(name)) => match self.skills.activate(&name) {
-                Ok(content) => self.chat.push_message(Role::Developer, content),
+                Ok(content) => self.chat.push_message(Role::Developer, content, Vec::new()),
                 Err(e) => self.chat.notice(e.to_string()),
             },
             Command::ActivateSkill(None) => self.chat.notice("usage: /skill <name>".to_string()),

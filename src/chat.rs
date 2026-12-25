@@ -11,9 +11,15 @@ pub struct Thinking {
     pub text: String,
 }
 
+pub struct Image {
+    pub mime: String,
+    pub data: Vec<u8>,
+}
+
 pub struct ChatMessage {
     pub role: Role,
     pub text: String,
+    pub images: Vec<Image>,
     pub is_error: bool,
 }
 
@@ -26,10 +32,11 @@ pub enum Message {
 }
 
 impl Message {
-    fn chat(role: Role, text: String, is_error: bool) -> Self {
+    fn chat(role: Role, text: String, images: Vec<Image>, is_error: bool) -> Self {
         Message::Chat(ChatMessage {
             role,
             text,
+            images,
             is_error,
         })
     }
@@ -79,8 +86,8 @@ impl Chat {
         self.messages.insert(at, message);
     }
 
-    pub fn push_message(&mut self, role: Role, text: String) {
-        self.push(Message::chat(role, text, false));
+    pub fn push_message(&mut self, role: Role, text: String, images: Vec<Image>) {
+        self.push(Message::chat(role, text, images, false));
     }
 
     pub fn notice(&mut self, text: String) {
@@ -118,7 +125,7 @@ impl Chat {
 
     pub fn append_delta(&mut self, text: &str) {
         self.extend_tail(text, Message::is_streaming_assistant, || {
-            Message::chat(Role::Assistant, String::new(), false)
+            Message::chat(Role::Assistant, String::new(), Vec::new(), false)
         });
     }
 
@@ -145,6 +152,7 @@ impl Chat {
         self.messages.push(Message::chat(
             Role::Assistant,
             format!("error: {text}"),
+            Vec::new(),
             true,
         ));
         self.streaming = false;

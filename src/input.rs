@@ -27,7 +27,7 @@ impl InputEditor {
     }
 
     pub fn commit(&mut self, entry: &str) {
-        if self.history.last().map(String::as_str) != Some(entry) {
+        if !entry.is_empty() && self.history.last().map(String::as_str) != Some(entry) {
             self.history.push(entry.to_string());
         }
         self.end_history_mode();

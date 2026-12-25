@@ -1,6 +1,6 @@
 use std::time::Duration;
 
-use crate::chat::{Message, ToolCall};
+use crate::chat::{ChatMessage, Message, ToolCall};
 use crate::tool::ToolSpec;
 use async_openai::{
     Client,
@@ -8,10 +8,12 @@ use async_openai::{
     error::OpenAIError,
     types::responses::{
         CreateResponse, CreateResponseArgs, EasyInputContent, EasyInputMessage, FunctionCallOutput,
-        FunctionCallOutputItemParam, FunctionTool, InputItem, InputParam, Item, OutputItem,
-        Reasoning, ReasoningItem, ResponseStreamEvent, SummaryPart, SummaryTextContent, Tool,
+        FunctionCallOutputItemParam, FunctionTool, InputContent, InputImageContent, InputItem,
+        InputParam, InputTextContent, Item, OutputItem, Reasoning, ReasoningItem,
+        ResponseStreamEvent, SummaryPart, SummaryTextContent, Tool,
     },
 };
+use base64::{Engine as _, engine::general_purpose::STANDARD};
 use futures::StreamExt;
 use serde_json::Value;
 
@@ -230,14 +232,43 @@ fn provider_tool(spec: &ToolSpec) -> Tool {
     })
 }
 
+fn content(m: &ChatMessage) -> EasyInputContent {
+    if m.images.is_empty() {
+        return EasyInputContent::Text(m.text.clone());
+    }
+    let mut parts: Vec<InputContent> = m
+        .images
+        .iter()
+        .map(|image| {
+            InputContent::InputImage(InputImageContent {
+                image_url: Some(format!(
+                    "data:{};base64,{}",
+                    image.mime,
+                    STANDARD.encode(&image.data)
+                )),
+                ..Default::default()
+            })
+        })
+        .collect();
+    if !m.text.is_empty() {
+        parts.push(InputContent::InputText(InputTextContent {
+            text: m.text.clone(),
+            ..Default::default()
+        }));
+    }
+    EasyInputContent::ContentList(parts)
+}
+
 fn build_input(messages: &[Message]) -> InputParam {
     let item = |m: &Message| {
         Some(match m {
-            Message::Chat(m) if m.is_error || m.text.is_empty() => return None,
+            Message::Chat(m) if m.is_error || (m.text.is_empty() && m.images.is_empty()) => {
+                return None;
+            }
             Message::Notice(_) => return None,
             Message::Chat(m) => InputItem::EasyMessage(EasyInputMessage {
                 role: m.role,
-                content: EasyInputContent::Text(m.text.clone()),
+                content: content(m),
                 ..Default::default()
             }),
             Message::Thinking(t) => InputItem::Item(Item::Reasoning(ReasoningItem {

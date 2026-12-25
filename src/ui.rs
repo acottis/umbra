@@ -2,7 +2,7 @@ use std::borrow::Cow;
 use std::collections::HashSet;
 use std::io;
 
-use crate::chat::{Message, Role};
+use crate::chat::{Image, Message, Role};
 use crossterm::clipboard::CopyToClipboard;
 use crossterm::event::{MouseButton, MouseEvent, MouseEventKind};
 use crossterm::execute;
@@ -40,6 +40,29 @@ fn source_text(msg: &Message) -> &str {
         Message::ToolOutput(out) => &out.output,
         Message::Notice(text) => text,
     }
+}
+
+fn human_size(bytes: usize) -> String {
+    if bytes >= 1024 * 1024 {
+        format!("{:.1} MB", bytes as f64 / (1024.0 * 1024.0))
+    } else if bytes >= 1024 {
+        format!("{} KB", bytes / 1024)
+    } else {
+        format!("{bytes} B")
+    }
+}
+
+fn chip_text(image: &Image) -> String {
+    format!("🖼 {} ({})", image.mime, human_size(image.data.len()))
+}
+
+fn chip_line(images: &[Image]) -> Line<'static> {
+    Line::from(
+        images
+            .iter()
+            .map(|image| Span::styled(chip_text(image), Style::default().fg(Color::Magenta)))
+            .collect::<Vec<_>>(),
+    )
 }
 
 fn message_lines(msg: &Message, expanded: bool, from: usize) -> Vec<Line<'static>> {
@@ -84,6 +107,11 @@ fn message_lines(msg: &Message, expanded: bool, from: usize) -> Vec<Line<'static
         .collect();
     if from == 0 {
         lines[0].spans.insert(0, Span::styled(label, label_style));
+        if let Message::Chat(m) = msg
+            && !m.images.is_empty()
+        {
+            lines.splice(1..1, [chip_line(&m.images)]);
+        }
     }
     lines.push(Line::default());
     lines
@@ -223,7 +251,9 @@ impl ConversationView {
         }
         let delta = self.last_scroll as i64 - self.scroll as i64;
         self.last_scroll = self.scroll;
-        if delta != 0 && let Some(selection) = &mut self.selection {
+        if delta != 0
+            && let Some(selection) = &mut self.selection
+        {
             let shift = |y: u16| (y as i64 + delta).max(0) as u16;
             selection.anchor.y = shift(selection.anchor.y);
             selection.focus.y = shift(selection.focus.y);
@@ -379,6 +409,7 @@ pub struct Screen<'a> {
     pub messages: &'a [Message],
     pub input: &'a str,
     pub cursor: usize,
+    pub pending: &'a [Image],
     pub quit_pending: bool,
     pub popup: Option<(&'a [String], usize)>,
 }
@@ -390,7 +421,8 @@ pub fn draw(frame: &mut Frame, view: &mut ConversationView, screen: Screen) {
     let rows = input_rows(screen.input, input_width)
         .max(1)
         .min(terminal_height as usize) as u16;
-    let input_height = (rows + INPUT_BORDER_ROWS).min(terminal_height);
+    let chips = usize::from(!screen.pending.is_empty());
+    let input_height = (rows + chips as u16 + INPUT_BORDER_ROWS).min(terminal_height);
     let [conv_area, input_area] =
         Layout::vertical([Constraint::Min(1), Constraint::Length(input_height)]).areas(inner);
 
@@ -412,16 +444,31 @@ pub fn draw(frame: &mut Frame, view: &mut ConversationView, screen: Screen) {
         return;
     }
 
+    let chip_area = Rect {
+        x: input_inner.x,
+        y: input_inner.y,
+        width: input_inner.width,
+        height: chips as u16,
+    };
+    let text_area = Rect {
+        x: input_inner.x,
+        y: input_inner.y + chips as u16,
+        width: input_inner.width,
+        height: input_inner.height - (chips as u16).min(input_inner.height),
+    };
+    if chips > 0 {
+        frame.render_widget(Paragraph::new(chip_line(screen.pending)), chip_area);
+    }
     let (input_lines, cursor_row, cursor_col) = input_view(
         screen.input,
         screen.cursor,
-        input_inner.width as usize,
-        input_inner.height as usize,
+        text_area.width as usize,
+        text_area.height as usize,
     );
-    frame.render_widget(Paragraph::new(input_lines), input_inner);
+    frame.render_widget(Paragraph::new(input_lines), text_area);
     frame.set_cursor_position(Position::new(
-        input_inner.x + cursor_col,
-        input_inner.y + cursor_row,
+        text_area.x + cursor_col,
+        text_area.y + cursor_row,
     ));
 }
 
