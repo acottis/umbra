@@ -168,7 +168,13 @@ impl App {
                     self.input.history_next();
                 }
             }
-            KeyCode::Backspace => self.input.backspace(),
+            KeyCode::Backspace => {
+                if self.input.text().is_empty() {
+                    self.pending_images.pop();
+                } else {
+                    self.input.backspace();
+                }
+            }
             KeyCode::Delete => self.input.delete(),
             KeyCode::Left if ctrl || alt => self.input.move_word_left(),
             KeyCode::Right if ctrl || alt => self.input.move_word_right(),

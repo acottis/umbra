@@ -1,16 +1,17 @@
-use std::io::Read;
+use arboard::Clipboard;
 
 use crate::chat::Image;
-use wl_clipboard_rs::paste::{get_contents, ClipboardType, MimeType, Seat};
 
 pub fn image() -> Option<Image> {
-    let (mut pipe, mime) = get_contents(
-        ClipboardType::Regular,
-        Seat::Unspecified,
-        MimeType::Specific("image/png"),
-    )
-    .ok()?;
+    let img = Clipboard::new().ok()?.get_image().ok()?;
     let mut data = Vec::new();
-    pipe.read_to_end(&mut data).ok()?;
-    Some(Image { mime, data })
+    {
+        let mut encoder = png::Encoder::new(&mut data, img.width as u32, img.height as u32);
+        encoder.set_color(png::ColorType::Rgba);
+        encoder.write_header().ok()?.write_image_data(&img.bytes).ok()?;
+    }
+    Some(Image {
+        mime: "image/png".to_string(),
+        data,
+    })
 }

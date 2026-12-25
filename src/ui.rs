@@ -56,13 +56,16 @@ fn chip_text(image: &Image) -> String {
     format!("🖼 {} ({})", image.mime, human_size(image.data.len()))
 }
 
-fn chip_line(images: &[Image]) -> Line<'static> {
-    Line::from(
-        images
-            .iter()
-            .map(|image| Span::styled(chip_text(image), Style::default().fg(Color::Magenta)))
-            .collect::<Vec<_>>(),
-    )
+fn chip_lines(images: &[Image]) -> Vec<Line<'static>> {
+    images
+        .iter()
+        .map(|image| {
+            Line::from(Span::styled(
+                chip_text(image),
+                Style::default().fg(Color::Magenta),
+            ))
+        })
+        .collect()
 }
 
 fn message_lines(msg: &Message, expanded: bool, from: usize) -> Vec<Line<'static>> {
@@ -110,7 +113,7 @@ fn message_lines(msg: &Message, expanded: bool, from: usize) -> Vec<Line<'static
         if let Message::Chat(m) = msg
             && !m.images.is_empty()
         {
-            lines.splice(1..1, [chip_line(&m.images)]);
+            lines.splice(1..1, chip_lines(&m.images));
         }
     }
     lines.push(Line::default());
@@ -421,8 +424,8 @@ pub fn draw(frame: &mut Frame, view: &mut ConversationView, screen: Screen) {
     let rows = input_rows(screen.input, input_width)
         .max(1)
         .min(terminal_height as usize) as u16;
-    let chips = usize::from(!screen.pending.is_empty());
-    let input_height = (rows + chips as u16 + INPUT_BORDER_ROWS).min(terminal_height);
+    let chips = screen.pending.len() as u16;
+    let input_height = (rows + chips + INPUT_BORDER_ROWS).min(terminal_height);
     let [conv_area, input_area] =
         Layout::vertical([Constraint::Min(1), Constraint::Length(input_height)]).areas(inner);
 
@@ -448,16 +451,16 @@ pub fn draw(frame: &mut Frame, view: &mut ConversationView, screen: Screen) {
         x: input_inner.x,
         y: input_inner.y,
         width: input_inner.width,
-        height: chips as u16,
+        height: chips,
     };
     let text_area = Rect {
         x: input_inner.x,
-        y: input_inner.y + chips as u16,
+        y: input_inner.y + chips,
         width: input_inner.width,
-        height: input_inner.height - (chips as u16).min(input_inner.height),
+        height: input_inner.height - chips.min(input_inner.height),
     };
     if chips > 0 {
-        frame.render_widget(Paragraph::new(chip_line(screen.pending)), chip_area);
+        frame.render_widget(Paragraph::new(chip_lines(screen.pending)), chip_area);
     }
     let (input_lines, cursor_row, cursor_col) = input_view(
         screen.input,
