@@ -169,7 +169,7 @@ impl ToolRegistry {
             parameters: string_parameters(&[("path", "Full path of the file to open.")]),
             start: open_file,
         };
-        let write_file = ToolSpec {
+        let _write_file = ToolSpec {
             name: "write_file",
             description: Some(
                 "Create a file, or replace the whole contents of an existing one. Missing parent directories are created.",
@@ -196,7 +196,7 @@ impl ToolRegistry {
             start: edit_file,
         };
         Self {
-            specs: vec![load_skill, open_file, write_file, edit_file],
+            specs: vec![load_skill, open_file, edit_file],
         }
     }
 
