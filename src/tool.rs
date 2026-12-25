@@ -58,7 +58,10 @@ fn invalid_input(message: impl Into<String>) -> io::Error {
 
 fn load_skill(arguments: &str, skills: &mut SkillRegistry) -> serde_json::Result<ToolRun> {
     let args: LoadSkillArgs = serde_json::from_str(arguments)?;
-    Ok(future::ready(skills.activate(&args.name).unwrap_or_else(|e| e)).boxed())
+    let output = skills
+        .activate(&args.name)
+        .unwrap_or_else(|e| format!("error: {e}"));
+    Ok(future::ready(output).boxed())
 }
 
 fn open_file(arguments: &str, _: &mut SkillRegistry) -> serde_json::Result<ToolRun> {
