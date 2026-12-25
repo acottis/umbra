@@ -18,7 +18,6 @@ pub struct Skill {
     description: String,
     dir: PathBuf,
     body: String,
-    group: String,
 }
 
 pub struct SkillRegistry {
@@ -31,9 +30,9 @@ impl SkillRegistry {
     pub fn discover() -> Self {
         let mut skills = BTreeMap::new();
         let mut diagnostics = Vec::new();
-        for (group, root) in skills_roots() {
+        for root in skills_roots() {
             for skill_dir in skill_dirs(&root) {
-                if let Some(skill) = load_skill(&skill_dir, &group, &mut diagnostics) {
+                if let Some(skill) = load_skill(&skill_dir, &mut diagnostics) {
                     skills.entry(skill.name.clone()).or_insert(skill);
                 }
             }
@@ -58,10 +57,8 @@ impl SkillRegistry {
     }
 
     pub fn listing(&self) -> String {
-        let mut skills: Vec<&Skill> = self.skills.values().collect();
-        skills.sort_by_key(|skill| skill.group.as_str());
         let mut out = String::from("# Skills\n");
-        for skill in skills {
+        for skill in self.skills.values() {
             let _ = write!(
                 out,
                 "## {}\n**Path:** `{}`\n{}\n",
@@ -75,8 +72,8 @@ impl SkillRegistry {
 
     pub fn empty_listing(&self) -> String {
         let mut out = String::from("no skills discovered; scanned:");
-        for (dir, _) in skills_roots() {
-            let _ = write!(out, "\n  {dir}");
+        for dir in skills_roots() {
+            let _ = writeln!(out, "\n  {}", dir.display());
         }
         out
     }
@@ -103,30 +100,30 @@ impl SkillRegistry {
     }
 }
 
-fn skills_roots() -> Vec<(String, PathBuf)> {
-    let scopes = [
-        ("", std::env::current_dir().ok()),
-        ("~/", std::env::var_os("HOME").map(PathBuf::from)),
+fn skills_roots() -> Vec<PathBuf> {
+    let bases = [
+        std::env::current_dir().ok(),
+        std::env::var_os("HOME").map(PathBuf::from),
     ];
     let mut roots = Vec::new();
-    for (scope, base) in scopes {
-        let Some(base) = base else { continue };
+    for base in bases.into_iter().flatten() {
         for client in CLIENT_DIRS {
-            roots.push((
-                format!("{scope}{client}/skills"),
-                base.join(client).join("skills"),
-            ));
+            roots.push(base.join(client).join("skills"));
         }
     }
     roots
 }
 
+/// Lists directory entries in a stable order: read_dir order is arbitrary,
+/// and unsorted listings would change the prompt between runs and defeat caching.
 fn sorted_entries(dir: &Path) -> Vec<PathBuf> {
-    let mut paths: Vec<PathBuf> = fs::read_dir(dir)
-        .into_iter()
-        .flatten()
-        .filter_map(|entry| Some(entry.ok()?.path()))
-        .collect();
+    let mut paths = Vec::new();
+    let Ok(entries) = fs::read_dir(dir) else {
+        return paths;
+    };
+    for entry in entries.flatten() {
+        paths.push(entry.path());
+    }
     paths.sort();
     paths
 }
@@ -142,14 +139,17 @@ fn skill_dirs(root: &Path) -> Vec<PathBuf> {
     dirs
 }
 
-fn load_skill(dir: &Path, group: &str, diagnostics: &mut Vec<String>) -> Option<Skill> {
+fn load_skill(dir: &Path, diagnostics: &mut Vec<String>) -> Option<Skill> {
     let text = fs::read_to_string(dir.join("SKILL.md")).ok()?;
     let dir_name = dir
         .file_name()
         .map(|name| name.to_string_lossy().into_owned())
         .unwrap_or_default();
     let mut fail = |reason: String| {
-        diagnostics.push(format!("error: {group}/{dir_name}/SKILL.md — {reason}"));
+        diagnostics.push(format!(
+            "error: {} — {reason}",
+            dir.join("SKILL.md").display()
+        ));
         None
     };
     let Some((frontmatter, body)) = split_frontmatter(&text) else {
@@ -168,7 +168,6 @@ fn load_skill(dir: &Path, group: &str, diagnostics: &mut Vec<String>) -> Option<
         description: description.trim().to_string(),
         dir: dir.to_path_buf(),
         body: body.to_string(),
-        group: group.to_string(),
     })
 }
 
