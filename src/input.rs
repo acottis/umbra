@@ -26,6 +26,12 @@ impl InputEditor {
         self.cursor = 0;
     }
 
+    pub fn load(&mut self, text: String) {
+        self.end_history_mode();
+        self.text = text;
+        self.cursor = self.text.len();
+    }
+
     pub fn commit(&mut self, entry: &str) {
         if !entry.is_empty() && self.history.last().map(String::as_str) != Some(entry) {
             self.history.push(entry.to_string());

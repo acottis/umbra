@@ -410,6 +410,7 @@ pub struct Screen<'a> {
     pub cursor: usize,
     pub pending: &'a [Image],
     pub quit_pending: bool,
+    pub rewound: bool,
     pub popup: Option<(&'a [String], usize)>,
 }
 
@@ -434,6 +435,8 @@ pub fn draw(frame: &mut Frame, view: &mut ConversationView, screen: Screen) {
         Block::bordered().title(" (press ctrl+c again to quit) ")
     } else if view.has_selection() {
         Block::bordered().title(" (y or right-click: copy, esc: clear) ")
+    } else if screen.rewound {
+        Block::bordered().title(" (rewound — Enter to overwrite, Esc to cancel) ")
     } else {
         Block::bordered()
     };
