@@ -22,7 +22,6 @@ pub struct ChatMessage {
     pub role: Role,
     pub text: String,
     pub images: Vec<Image>,
-    pub is_error: bool,
 }
 
 pub enum Message {
@@ -31,21 +30,7 @@ pub enum Message {
     ToolCall(ToolCall),
     ToolOutput(ToolOutput),
     Notice(String),
-}
-
-impl Message {
-    fn chat(role: Role, text: String, images: Vec<Image>, is_error: bool) -> Self {
-        Message::Chat(ChatMessage {
-            role,
-            text,
-            images,
-            is_error,
-        })
-    }
-
-    fn is_streaming_assistant(&self) -> bool {
-        matches!(self, Message::Chat(m) if m.role == Role::Assistant && !m.is_error)
-    }
+    Error(String),
 }
 
 #[derive(Default)]
@@ -89,19 +74,34 @@ impl Chat {
 
     fn has_streaming_tail(&self) -> bool {
         self.streaming
-            && self
-                .messages
-                .last()
-                .is_some_and(Message::is_streaming_assistant)
+            && matches!(
+                self.messages.last(),
+                Some(Message::Chat(m)) if m.role == Role::Assistant
+            )
     }
 
     fn push(&mut self, message: Message) {
-        let at = self.messages.len() - self.has_streaming_tail() as usize;
-        self.messages.insert(at, message);
+        if self.has_streaming_tail() {
+            self.messages.insert(self.messages.len() - 1, message);
+        } else {
+            self.messages.push(message);
+        }
     }
 
-    pub fn push_message(&mut self, role: Role, text: String, images: Vec<Image>) {
-        self.push(Message::chat(role, text, images, false));
+    pub fn push_user(&mut self, text: String, images: Vec<Image>) {
+        self.push(Message::Chat(ChatMessage {
+            role: Role::User,
+            text,
+            images,
+        }));
+    }
+
+    pub fn push_developer(&mut self, text: String) {
+        self.push(Message::Chat(ChatMessage {
+            role: Role::Developer,
+            text,
+            images: Vec::new(),
+        }));
     }
 
     pub fn notice(&mut self, text: String) {
@@ -118,42 +118,41 @@ impl Chat {
         self.push(Message::ToolOutput(output));
     }
 
-    fn extend_tail(
-        &mut self,
-        delta: &str,
-        tail: impl Fn(&Message) -> bool,
-        fresh: impl Fn() -> Message,
-    ) {
-        if !self.streaming || delta.is_empty() {
+    pub fn append_delta(&mut self, text: &str) {
+        if !self.streaming || text.is_empty() {
             return;
         }
-        if !self.messages.last().is_some_and(tail) {
-            self.messages.push(fresh());
+        if !matches!(
+            self.messages.last(),
+            Some(Message::Chat(m)) if m.role == Role::Assistant
+        ) {
+            self.messages.push(Message::Chat(ChatMessage {
+                role: Role::Assistant,
+                text: String::new(),
+                images: Vec::new(),
+            }));
         }
-        match self.messages.last_mut() {
-            Some(Message::Chat(m)) => m.text.push_str(delta),
-            Some(Message::Thinking(t)) => t.text.push_str(delta),
-            _ => {}
+        if let Some(Message::Chat(m)) = self.messages.last_mut() {
+            m.text.push_str(text);
         }
-    }
-
-    pub fn append_delta(&mut self, text: &str) {
-        self.extend_tail(text, Message::is_streaming_assistant, || {
-            Message::chat(Role::Assistant, String::new(), Vec::new(), false)
-        });
     }
 
     pub fn append_thinking(&mut self, item_id: &str, text: &str) {
-        self.extend_tail(
-            text,
-            |m| matches!(m, Message::Thinking(t) if t.item_id == item_id),
-            || {
-                Message::Thinking(Thinking {
-                    item_id: item_id.to_string(),
-                    text: String::new(),
-                })
-            },
-        );
+        if !self.streaming || text.is_empty() {
+            return;
+        }
+        if !matches!(
+            self.messages.last(),
+            Some(Message::Thinking(t)) if t.item_id == item_id
+        ) {
+            self.messages.push(Message::Thinking(Thinking {
+                item_id: item_id.to_string(),
+                text: String::new(),
+            }));
+        }
+        if let Some(Message::Thinking(t)) = self.messages.last_mut() {
+            t.text.push_str(text);
+        }
     }
 
     pub fn set_error(&mut self, text: &str) {
@@ -163,12 +162,7 @@ impl Chat {
         if self.has_streaming_tail() {
             self.messages.pop();
         }
-        self.messages.push(Message::chat(
-            Role::Assistant,
-            format!("error: {text}"),
-            Vec::new(),
-            true,
-        ));
+        self.messages.push(Message::Error(text.to_string()));
         self.streaming = false;
     }
 }

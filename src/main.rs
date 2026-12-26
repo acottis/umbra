@@ -76,7 +76,7 @@ fn push_skills_listing(chat: &mut Chat, skills: &SkillRegistry, inject: bool) {
     if !skills.has_skills() {
         chat.notice(skills.empty_listing());
     } else if inject {
-        chat.push_message(Role::Developer, skills.listing(), Vec::new());
+        chat.push_developer(skills.listing());
     } else {
         chat.notice(skills.listing());
     }
@@ -236,7 +236,7 @@ impl App {
                     self.view = ConversationView::default();
                 }
                 let images = std::mem::take(&mut self.pending_images);
-                self.chat.push_message(Role::User, text, images);
+                self.chat.push_user(text, images);
                 self.turn.start(&mut self.chat, &self.llm, &self.tools);
             }
         }
@@ -327,7 +327,7 @@ impl App {
             }
             Command::ListSkills => push_skills_listing(&mut self.chat, &self.skills, false),
             Command::ActivateSkill(Some(name)) => match self.skills.activate(&name) {
-                Ok(content) => self.chat.push_message(Role::Developer, content, Vec::new()),
+                Ok(content) => self.chat.push_developer(content),
                 Err(e) => self.chat.notice(e.to_string()),
             },
             Command::ActivateSkill(None) => self.chat.notice("usage: /skill <name>".to_string()),

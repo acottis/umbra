@@ -39,6 +39,7 @@ fn source_text(msg: &Message) -> &str {
         Message::ToolCall(call) => &call.arguments,
         Message::ToolOutput(out) => &out.output,
         Message::Notice(text) => text,
+        Message::Error(text) => text,
     }
 }
 
@@ -86,13 +87,16 @@ fn message_lines(msg: &Message, expanded: bool, from: usize, dimmed: bool) -> Ve
                 Role::User => ("user: ", Color::Cyan),
                 _ => ("assistant: ", Color::Green),
             };
-            let text = Cow::Borrowed(m.text.as_str());
-            if m.is_error {
-                let red = plain.fg(Color::Red);
-                (label, red.bold(), red, text)
-            } else {
-                (label, plain.fg(color).bold(), plain, text)
-            }
+            (
+                label,
+                plain.fg(color).bold(),
+                plain,
+                Cow::Borrowed(m.text.as_str()),
+            )
+        }
+        Message::Error(text) => {
+            let red = plain.fg(Color::Red);
+            ("error: ", red.bold(), red, Cow::Borrowed(text.as_str()))
         }
         Message::Thinking(t) => ("thinking: ", dim, dim, collapsible(&t.text)),
         Message::ToolCall(call) => (

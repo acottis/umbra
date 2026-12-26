@@ -249,10 +249,8 @@ fn content(m: &ChatMessage) -> EasyInputContent {
 fn build_input(messages: &[Message]) -> InputParam {
     let item = |m: &Message| {
         Some(match m {
-            Message::Chat(m) if m.is_error || (m.text.is_empty() && m.images.is_empty()) => {
-                return None;
-            }
-            Message::Notice(_) => return None,
+            Message::Chat(m) if m.text.is_empty() && m.images.is_empty() => return None,
+            Message::Notice(_) | Message::Error(_) => return None,
             Message::Chat(m) => InputItem::EasyMessage(EasyInputMessage {
                 role: m.role,
                 content: content(m),
