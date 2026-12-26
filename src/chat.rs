@@ -15,6 +15,7 @@ pub struct Thinking {
 pub struct Image {
     pub mime: String,
     pub data: Vec<u8>,
+    pub data_url: String,
 }
 
 pub struct ChatMessage {
@@ -76,6 +77,14 @@ impl Chat {
 
     pub fn truncate(&mut self, len: usize) {
         self.messages.truncate(len);
+    }
+
+    pub fn drain_from(&mut self, len: usize) -> Vec<Message> {
+        self.messages.drain(len..).collect()
+    }
+
+    pub fn extend(&mut self, messages: Vec<Message>) {
+        self.messages.extend(messages);
     }
 
     fn has_streaming_tail(&self) -> bool {

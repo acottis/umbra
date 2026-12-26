@@ -77,6 +77,9 @@ impl Completer {
             self.head = None;
             return;
         }
+        if self.head.as_deref() == Some(head) {
+            return;
+        }
         let mut next = compute(input, candidates);
         if self.head.as_deref() == Some(head)
             && let (Some(next), Some(previous)) = (&mut next, &self.current)

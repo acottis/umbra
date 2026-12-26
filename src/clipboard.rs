@@ -1,4 +1,5 @@
 use arboard::Clipboard;
+use base64::{Engine as _, engine::general_purpose::STANDARD};
 
 use crate::chat::Image;
 
@@ -11,8 +12,10 @@ pub fn image() -> Option<Image> {
         encoder.set_compression(png::Compression::Fastest);
         encoder.write_header().ok()?.write_image_data(&img.bytes).ok()?;
     }
+    let data_url = format!("data:image/png;base64,{}", STANDARD.encode(&data));
     Some(Image {
         mime: "image/png".to_string(),
         data,
+        data_url,
     })
 }

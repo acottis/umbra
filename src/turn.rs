@@ -1,3 +1,4 @@
+use futures::future::join_all;
 use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender, unbounded_channel};
 use tokio::task::JoinHandle;
 
@@ -133,10 +134,10 @@ impl Turn {
             .collect();
         let (tx, epoch) = (self.tx.clone(), self.epoch);
         self.handle = Some(tokio::spawn(async move {
-            let mut results = Vec::with_capacity(runs.len());
-            for (call, run) in runs {
-                results.push((call, run.await));
-            }
+            let results = join_all(runs.into_iter().map(|(call, run)| async move {
+                (call, run.await)
+            }))
+            .await;
             let _ = tx.send((epoch, TurnEvent::ToolResults(results)));
         }));
     }

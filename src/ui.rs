@@ -68,7 +68,7 @@ fn chip_lines(images: &[Image]) -> Vec<Line<'static>> {
         .collect()
 }
 
-fn message_lines(msg: &Message, expanded: bool, from: usize) -> Vec<Line<'static>> {
+fn message_lines(msg: &Message, expanded: bool, from: usize, dimmed: bool) -> Vec<Line<'static>> {
     let plain = Style::default();
     let dim = plain.fg(Color::DarkGray);
     let tool = plain.fg(Color::Magenta).bold();
@@ -103,6 +103,11 @@ fn message_lines(msg: &Message, expanded: bool, from: usize) -> Vec<Line<'static
         ),
         Message::ToolOutput(out) => ("tool result: ", tool, plain, collapsible(&out.output)),
         Message::Notice(text) => ("notice: ", dim, dim, Cow::Borrowed(text.as_str())),
+    };
+    let (label_style, body_style) = if dimmed {
+        (dim, dim)
+    } else {
+        (label_style, body_style)
     };
     let mut lines: Vec<Line> = body[from..]
         .split('\n')
@@ -160,7 +165,10 @@ pub struct ConversationView {
     expanded: HashSet<usize>,
     scroll: u16,
     scroll_max: u16,
+    total_rows: usize,
     follow: bool,
+    rewind: Option<usize>,
+    scroll_to: Option<usize>,
     area: Rect,
     selection: Option<Selection>,
     selection_rows: Vec<String>,
@@ -170,10 +178,27 @@ pub struct ConversationView {
 }
 
 impl ConversationView {
-    fn render(&mut self, frame: &mut Frame, area: Rect, messages: &[Message]) {
+    fn render(
+        &mut self,
+        frame: &mut Frame,
+        area: Rect,
+        messages: &[Message],
+        rewind: Option<usize>,
+    ) {
         self.area = area;
-        self.sync(messages, area.width);
+        self.sync(messages, area.width, rewind);
         self.clamp_scroll(area.height);
+        if let Some(index) = self.scroll_to.take() {
+            let offset: usize = self
+                .layout
+                .iter()
+                .take(index)
+                .flatten()
+                .map(|(_, rows)| *rows)
+                .sum();
+            self.scroll = offset.min(self.scroll_max as usize) as u16;
+            self.follow = false;
+        }
         self.render_lines(area, frame.buffer_mut());
         self.selection_rows = match &self.selection {
             Some(selection) => {
@@ -239,8 +264,8 @@ impl ConversationView {
     }
 
     fn clamp_scroll(&mut self, height: u16) {
-        let total_rows: usize = self.layout.iter().flatten().map(|(_, rows)| rows).sum();
-        self.scroll_max = total_rows
+        self.scroll_max = self
+            .total_rows
             .saturating_sub(height as usize)
             .min(u16::MAX as usize) as u16;
         if self.follow {
@@ -341,11 +366,25 @@ impl ConversationView {
         if !self.expanded.remove(&index) {
             self.expanded.insert(index);
         }
+        let stale_rows: usize = self.layout[index].iter().map(|(_, rows)| rows).sum();
         self.layout[index] = self.layout_message(msg, index, 0);
+        let new_rows: usize = self.layout[index].iter().map(|(_, rows)| rows).sum();
+        self.total_rows = self.total_rows - stale_rows + new_rows;
     }
 
-    fn sync(&mut self, messages: &[Message], width: u16) {
-        let stable = width == self.width && messages.len() == self.layout.len();
+    pub fn scroll_to_message(&mut self, index: usize) {
+        self.scroll_to = Some(index);
+    }
+
+    pub fn to_bottom(&mut self) {
+        self.follow = true;
+        self.scroll_to = None;
+    }
+
+    fn sync(&mut self, messages: &[Message], width: u16, rewind: Option<usize>) {
+        let rewind_changed = self.rewind != rewind;
+        self.rewind = rewind;
+        let stable = width == self.width && messages.len() == self.layout.len() && !rewind_changed;
         if messages.len() != self.layout.len() {
             self.follow = true;
         }
@@ -363,6 +402,7 @@ impl ConversationView {
         for (index, msg) in messages.iter().enumerate() {
             self.layout.push(self.layout_message(msg, index, 0));
         }
+        self.total_rows = self.layout.iter().flatten().map(|(_, rows)| *rows).sum();
         self.tail_text = tail.to_string();
     }
 
@@ -379,9 +419,12 @@ impl ConversationView {
         };
         let fresh = self.layout_message(msg, index, from);
         let lines = &mut self.layout[index];
+        let stale_rows: usize = lines.iter().map(|(_, rows)| rows).sum();
         let stale = if from == 0 { lines.len() } else { 2 };
         lines.truncate(lines.len().saturating_sub(stale));
         lines.extend(fresh);
+        let new_rows: usize = lines.iter().map(|(_, rows)| rows).sum();
+        self.total_rows = self.total_rows - stale_rows + new_rows;
         self.tail_text
             .push_str(&source_text(msg)[self.tail_text.len()..]);
     }
@@ -392,15 +435,28 @@ impl ConversationView {
         index: usize,
         from: usize,
     ) -> Vec<(Line<'static>, usize)> {
-        message_lines(msg, self.expanded.contains(&index), from)
-            .into_iter()
-            .map(|line| {
-                let rows = Paragraph::new(line.clone())
-                    .wrap(Wrap { trim: true })
-                    .line_count(self.width.max(1));
-                (line, rows)
-            })
-            .collect()
+        let dimmed = self.rewind.is_some_and(|r| index >= r);
+        let mut lines: Vec<(Line<'static>, usize)> =
+            message_lines(msg, self.expanded.contains(&index), from, dimmed)
+                .into_iter()
+                .map(|line| {
+                    let rows = Paragraph::new(line.clone())
+                        .wrap(Wrap { trim: true })
+                        .line_count(self.width.max(1));
+                    (line, rows)
+                })
+                .collect();
+        if dimmed && from == 0 && self.rewind == Some(index) {
+            let divider = Line::styled(
+                "— rewound: Enter overwrites from here —",
+                Style::default().fg(Color::DarkGray),
+            );
+            let rows = Paragraph::new(divider.clone())
+                .wrap(Wrap { trim: true })
+                .line_count(self.width.max(1));
+            lines.insert(0, (divider, rows));
+        }
+        lines
     }
 }
 
@@ -410,7 +466,7 @@ pub struct Screen<'a> {
     pub cursor: usize,
     pub pending: &'a [Image],
     pub quit_pending: bool,
-    pub rewound: bool,
+    pub rewind: Option<usize>,
     pub popup: Option<(&'a [String], usize)>,
 }
 
@@ -426,7 +482,7 @@ pub fn draw(frame: &mut Frame, view: &mut ConversationView, screen: Screen) {
     let [conv_area, input_area] =
         Layout::vertical([Constraint::Min(1), Constraint::Length(input_height)]).areas(inner);
 
-    view.render(frame, conv_area, screen.messages);
+    view.render(frame, conv_area, screen.messages, screen.rewind);
     if let Some((items, selected)) = screen.popup {
         draw_popup(frame, conv_area, items, selected);
     }
@@ -435,7 +491,7 @@ pub fn draw(frame: &mut Frame, view: &mut ConversationView, screen: Screen) {
         Block::bordered().title(" (press ctrl+c again to quit) ")
     } else if view.has_selection() {
         Block::bordered().title(" (y or right-click: copy, esc: clear) ")
-    } else if screen.rewound {
+    } else if screen.rewind.is_some() {
         Block::bordered().title(" (rewound — Enter to overwrite, Esc to cancel) ")
     } else {
         Block::bordered()

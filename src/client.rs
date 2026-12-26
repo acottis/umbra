@@ -13,7 +13,6 @@ use async_openai::{
         ResponseStreamEvent, SummaryPart, SummaryTextContent, Tool,
     },
 };
-use base64::{Engine as _, engine::general_purpose::STANDARD};
 use futures::StreamExt;
 use serde_json::Value;
 
@@ -233,11 +232,7 @@ fn content(m: &ChatMessage) -> EasyInputContent {
         .iter()
         .map(|image| {
             InputContent::InputImage(InputImageContent {
-                image_url: Some(format!(
-                    "data:{};base64,{}",
-                    image.mime,
-                    STANDARD.encode(&image.data)
-                )),
+                image_url: Some(image.data_url.clone()),
                 ..Default::default()
             })
         })

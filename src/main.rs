@@ -67,6 +67,7 @@ struct App {
     pending_images: Vec<Image>,
     rewind: Option<usize>,
     live_draft: Option<(String, Vec<Image>)>,
+    undone: Option<(usize, Vec<Message>)>,
     quit_pending: bool,
     running: bool,
 }
@@ -101,6 +102,7 @@ impl App {
             pending_images: Vec::new(),
             rewind: None,
             live_draft: None,
+            undone: None,
             quit_pending: false,
             running: true,
         }
@@ -121,7 +123,7 @@ impl App {
                 cursor: self.input.cursor(),
                 pending: &self.pending_images,
                 quit_pending: self.quit_pending,
-                rewound: self.rewind.is_some(),
+                rewind: self.rewind,
                 popup: self.completer.current(),
             },
         );
@@ -166,6 +168,8 @@ impl App {
                 self.input.insert_char('\n')
             }
             KeyCode::Enter => self.submit(),
+            KeyCode::Up if alt => self.rewind_step(true),
+            KeyCode::Down if alt => self.rewind_step(false),
             KeyCode::Up | KeyCode::Down => {
                 let up = key.code == KeyCode::Up;
                 let browsing = self.input.history_mode();
@@ -186,12 +190,12 @@ impl App {
             KeyCode::Delete => self.input.delete(),
             KeyCode::Left if ctrl || alt => self.input.move_word_left(),
             KeyCode::Right if ctrl || alt => self.input.move_word_right(),
-            KeyCode::Char('b' | 'f') if alt => self.rewind_step(key.code == KeyCode::Char('b')),
             KeyCode::Left => self.input.move_left(),
             KeyCode::Right => self.input.move_right(),
             KeyCode::Home => self.input.line_home(),
             KeyCode::End => self.input.line_end(),
             KeyCode::Tab => self.completer.accept(&mut self.input),
+            KeyCode::Char('z') if ctrl => self.undo_rewind(),
             KeyCode::Char('w') if ctrl => self.input.delete_word_left(),
             KeyCode::Char('v') | KeyCode::Char('p') if ctrl => self.paste_image(),
             KeyCode::PageUp => self.view.page_up(),
@@ -217,6 +221,7 @@ impl App {
         match command {
             Some(command) => self.run_command(command),
             None => {
+                self.undone = None;
                 if let Some(idx) = self.rewind.take()
                     && idx <= self.chat.messages().len()
                 {
@@ -226,7 +231,7 @@ impl App {
                     {
                         self.skills.reset_activations();
                     }
-                    self.chat.truncate(idx);
+                    self.undone = Some((idx, self.chat.drain_from(idx)));
                     self.live_draft = None;
                     self.view = ConversationView::default();
                 }
@@ -274,6 +279,7 @@ impl App {
         self.input.load(text);
         self.pending_images = images;
         self.rewind = Some(target);
+        self.view.scroll_to_message(target);
     }
 
     fn cancel_rewind(&mut self) {
@@ -282,6 +288,20 @@ impl App {
             self.pending_images = images;
         }
         self.rewind = None;
+        self.view.to_bottom();
+    }
+
+    fn undo_rewind(&mut self) {
+        if self.rewind.is_some() {
+            return;
+        }
+        let Some((idx, tail)) = self.undone.take() else {
+            return;
+        };
+        self.turn.cancel(&mut self.chat);
+        self.chat.truncate(idx);
+        self.chat.extend(tail);
+        self.view = ConversationView::default();
     }
 
     fn paste_image(&mut self) {
@@ -300,6 +320,7 @@ impl App {
                 self.pending_images.clear();
                 self.rewind = None;
                 self.live_draft = None;
+                self.undone = None;
                 self.view = ConversationView::default();
                 self.skills.reset_activations();
                 push_skills_listing(&mut self.chat, &self.skills, true);
