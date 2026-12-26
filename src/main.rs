@@ -15,8 +15,11 @@ use client::{EffortError, LlmClient};
 use command::{ArgSource, Command, Completer};
 use crossterm::event::{
     DisableBracketedPaste, DisableMouseCapture, EnableBracketedPaste, EnableMouseCapture, Event,
-    EventStream, KeyCode, KeyEvent, KeyEventKind, KeyModifiers, KeyboardEnhancementFlags,
-    PopKeyboardEnhancementFlags, PushKeyboardEnhancementFlags,
+    EventStream, KeyCode, KeyEvent, KeyEventKind, KeyModifiers,
+};
+#[cfg(not(windows))]
+use crossterm::event::{
+    KeyboardEnhancementFlags, PopKeyboardEnhancementFlags, PushKeyboardEnhancementFlags,
 };
 use crossterm::execute;
 use futures::StreamExt;
@@ -31,10 +34,10 @@ struct TerminalModes;
 
 impl TerminalModes {
     fn new() -> io::Result<Self> {
+        execute!(io::stdout(), EnableMouseCapture, EnableBracketedPaste)?;
+        #[cfg(not(windows))]
         execute!(
             io::stdout(),
-            EnableMouseCapture,
-            EnableBracketedPaste,
             PushKeyboardEnhancementFlags(
                 KeyboardEnhancementFlags::DISAMBIGUATE_ESCAPE_CODES
                     | KeyboardEnhancementFlags::REPORT_EVENT_TYPES
@@ -46,12 +49,9 @@ impl TerminalModes {
 
 impl Drop for TerminalModes {
     fn drop(&mut self) {
-        let _ = execute!(
-            io::stdout(),
-            PopKeyboardEnhancementFlags,
-            DisableMouseCapture,
-            DisableBracketedPaste
-        );
+        #[cfg(not(windows))]
+        let _ = execute!(io::stdout(), PopKeyboardEnhancementFlags);
+        let _ = execute!(io::stdout(), DisableMouseCapture, DisableBracketedPaste);
     }
 }
 
@@ -184,7 +184,7 @@ impl App {
             KeyCode::End => self.input.line_end(),
             KeyCode::Tab => self.completer.accept(&mut self.input),
             KeyCode::Char('w') if ctrl => self.input.delete_word_left(),
-            KeyCode::Char('v') if ctrl => self.paste_image(),
+            KeyCode::Char('v') | KeyCode::Char('p') if ctrl => self.paste_image(),
             KeyCode::PageUp => self.view.page_up(),
             KeyCode::PageDown => self.view.page_down(),
             KeyCode::Char(c)
