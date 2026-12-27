@@ -54,7 +54,12 @@ fn message_lines(msg: &Message, expanded: bool, from: usize, dimmed: bool) -> Ve
         }
     };
     let (label, label_style, body_style, body) = match msg {
-        Message::Chat(m) if m.role == Role::Developer => return Vec::new(),
+        Message::Chat(m) if m.role == Role::Developer => (
+            "developer: ",
+            dim.bold(),
+            dim,
+            Cow::Borrowed(m.text.as_str()),
+        ),
         Message::Chat(m) => {
             let (label, color) = match m.role {
                 Role::User => ("user: ", Color::Cyan),

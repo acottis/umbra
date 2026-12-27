@@ -66,7 +66,6 @@ struct Tab {
     view: ConversationView,
     completer: Completer,
     turn: Turn,
-    tools: ToolRegistry,
     pending_images: Vec<Image>,
     rewind: Option<usize>,
     live_draft: Option<(String, Vec<Image>)>,
@@ -85,7 +84,6 @@ impl Tab {
             view: ConversationView::default(),
             completer: Completer::default(),
             turn: Turn::new(id, tx),
-            tools: ToolRegistry::new(),
             pending_images: Vec::new(),
             rewind: None,
             live_draft: None,
@@ -120,7 +118,7 @@ impl Tab {
         self.active_skills.clear();
     }
 
-    fn submit(&mut self, llm: &LlmClient) -> Option<Command> {
+    fn submit(&mut self, llm: &LlmClient, tools: &ToolRegistry) -> Option<Command> {
         let text = self.input.text().trim().to_string();
         let command = command::parse(&text);
         if (text.is_empty() && self.pending_images.is_empty())
@@ -148,7 +146,7 @@ impl Tab {
         }
         let images = std::mem::take(&mut self.pending_images);
         self.chat.push_user(text, images);
-        self.turn.start(&mut self.chat, llm, &self.tools);
+        self.turn.start(&mut self.chat, llm, tools);
         None
     }
 
@@ -230,6 +228,7 @@ struct App {
     tx: UnboundedSender<TaggedEvent>,
     rx: UnboundedReceiver<TaggedEvent>,
     llm: LlmClient,
+    tools: ToolRegistry,
     quit_pending: bool,
     running: bool,
 }
@@ -246,6 +245,7 @@ impl App {
             tx,
             rx,
             llm: LlmClient::from_env(),
+            tools: ToolRegistry::new(),
             quit_pending: false,
             running: true,
         }
@@ -346,7 +346,7 @@ impl App {
             }
             KeyCode::Enter if alt || ctrl || shift => self.active_tab().input.insert_char('\n'),
             KeyCode::Enter => {
-                if let Some(command) = self.tabs[self.active].submit(&self.llm) {
+                if let Some(command) = self.tabs[self.active].submit(&self.llm, &self.tools) {
                     self.run_command(command);
                 }
             }
@@ -469,11 +469,11 @@ impl App {
     }
 
     fn on_turn_event(&mut self, tagged: TaggedEvent) {
-        let (tabs, llm) = (&mut self.tabs, &mut self.llm);
+        let (tabs, llm, tools) = (&mut self.tabs, &mut self.llm, &self.tools);
         let Some(tab) = tabs.iter_mut().find(|tab| tab.id == tagged.id) else {
             return;
         };
-        tab.turn.on_event(tagged, &mut tab.chat, llm, &tab.tools);
+        tab.turn.on_event(tagged, &mut tab.chat, llm, tools);
     }
 
     async fn run(&mut self, terminal: &mut DefaultTerminal) -> io::Result<()> {

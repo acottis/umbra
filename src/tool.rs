@@ -59,7 +59,7 @@ fn from_tool<T: Tool>(tool: T) -> ToolSpec {
 fn output_to_string(output: impl Serialize) -> String {
     match serde_json::to_value(output) {
         Ok(Value::String(text)) => text,
-        Ok(value) => serde_json::to_string(&value).unwrap_or_default(),
+        Ok(value) => serde_json::to_string(&value).unwrap_or_else(|e| format!("error: {e}")),
         Err(e) => format!("error: {e}"),
     }
 }
