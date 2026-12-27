@@ -2,22 +2,21 @@ use std::borrow::Cow;
 use std::collections::HashSet;
 use std::io;
 
-use crate::chat::{Image, Message, Role};
+use crate::chat::{Message, Role};
+use crate::ui::chip_lines;
 use crossterm::clipboard::CopyToClipboard;
 use crossterm::event::{KeyCode, KeyEvent, MouseButton, MouseEvent, MouseEventKind};
 use crossterm::execute;
 use ratatui::{
-    Frame,
     buffer::Buffer,
-    layout::{Constraint, Layout, Position, Rect},
+    layout::{Position, Rect},
     style::{Color, Style},
     text::{Line, Span},
-    widgets::{Block, Paragraph, Widget, Wrap},
+    widgets::{Paragraph, StatefulWidget, Widget, Wrap},
 };
 use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
 
 const WHEEL_LINES: u16 = 3;
-const INPUT_BORDER_ROWS: u16 = 2;
 const SELECT_BG: Color = Color::DarkGray;
 const CLIPBOARD_LIMIT: usize = 32 * 1024;
 
@@ -41,32 +40,6 @@ fn source_text(msg: &Message) -> &str {
         Message::Notice(text) => text,
         Message::Error(text) => text,
     }
-}
-
-fn human_size(bytes: usize) -> String {
-    if bytes >= 1024 * 1024 {
-        format!("{:.1} MB", bytes as f64 / (1024.0 * 1024.0))
-    } else if bytes >= 1024 {
-        format!("{} KB", bytes / 1024)
-    } else {
-        format!("{bytes} B")
-    }
-}
-
-fn chip_text(image: &Image) -> String {
-    format!("🖼 {} ({})", image.mime, human_size(image.data.len()))
-}
-
-fn chip_lines(images: &[Image]) -> Vec<Line<'static>> {
-    images
-        .iter()
-        .map(|image| {
-            Line::from(Span::styled(
-                chip_text(image),
-                Style::default().fg(Color::Magenta),
-            ))
-        })
-        .collect()
 }
 
 fn message_lines(msg: &Message, expanded: bool, from: usize, dimmed: bool) -> Vec<Line<'static>> {
@@ -181,39 +154,37 @@ pub struct ConversationView {
     last_scroll: u16,
 }
 
-impl ConversationView {
-    fn render(
-        &mut self,
-        frame: &mut Frame,
-        area: Rect,
-        messages: &[Message],
-        rewind: Option<usize>,
-    ) {
-        self.area = area;
-        self.sync(messages, area.width, rewind);
-        self.clamp_scroll(area.height);
-        if let Some(index) = self.scroll_to.take() {
-            let offset: usize = self
+impl StatefulWidget for &Conversation<'_> {
+    type State = ConversationView;
+
+    fn render(self, area: Rect, buf: &mut Buffer, state: &mut Self::State) {
+        state.area = area;
+        state.sync(self.messages, area.width, self.rewind);
+        state.clamp_scroll(area.height);
+        if let Some(index) = state.scroll_to.take() {
+            let offset: usize = state
                 .layout
                 .iter()
                 .take(index)
                 .flatten()
                 .map(|(_, rows)| *rows)
                 .sum();
-            self.scroll = offset.min(self.scroll_max as usize) as u16;
-            self.follow = false;
+            state.scroll = offset.min(state.scroll_max as usize) as u16;
+            state.follow = false;
         }
-        self.render_lines(area, frame.buffer_mut());
-        self.selection_rows = match &self.selection {
+        state.render_lines(area, buf);
+        state.selection_rows = match &state.selection {
             Some(selection) => {
-                let rows = extract_rows(frame.buffer_mut(), area);
-                highlight_selection(frame.buffer_mut(), area, selection, &rows);
+                let rows = extract_rows(buf, area);
+                highlight_selection(buf, area, selection, &rows);
                 rows
             }
             None => Vec::new(),
         };
     }
+}
 
+impl ConversationView {
     fn render_lines(&self, area: Rect, buf: &mut Buffer) {
         let mut skip = self.scroll as usize;
         let mut y = 0;
@@ -484,146 +455,9 @@ impl ConversationView {
     }
 }
 
-pub struct TabInfo {
-    pub title: String,
-    pub streaming: bool,
-}
-
-pub struct Screen<'a> {
+pub struct Conversation<'a> {
     pub messages: &'a [Message],
-    pub input: &'a str,
-    pub cursor: usize,
-    pub pending: &'a [Image],
-    pub quit_pending: bool,
     pub rewind: Option<usize>,
-    pub popup: Option<(&'a [String], usize)>,
-    pub tabs: Vec<TabInfo>,
-    pub active: usize,
-}
-
-pub fn draw(frame: &mut Frame, view: &mut ConversationView, screen: Screen) {
-    let inner = frame.area();
-    let input_width = inner.width.saturating_sub(2) as usize;
-    let terminal_height = inner.height.max(3);
-    let rows = input_rows(screen.input, input_width)
-        .max(1)
-        .min(terminal_height as usize) as u16;
-    let chips = screen.pending.len() as u16;
-    let input_height = (rows + chips + INPUT_BORDER_ROWS).min(terminal_height);
-    let [tab_area, conv_area, input_area] = Layout::vertical([
-        Constraint::Length(1),
-        Constraint::Min(1),
-        Constraint::Length(input_height),
-    ])
-    .areas(inner);
-    draw_tabs(frame, tab_area, &screen.tabs, screen.active);
-
-    view.render(frame, conv_area, screen.messages, screen.rewind);
-    if let Some((items, selected)) = screen.popup {
-        draw_popup(frame, conv_area, items, selected);
-    }
-
-    let input_block = if screen.quit_pending {
-        Block::bordered().title(" (press ctrl+c again to quit) ")
-    } else if view.has_selection() {
-        Block::bordered().title(" (y or right-click: copy, esc: clear) ")
-    } else if screen.rewind.is_some() {
-        Block::bordered().title(" (rewound — Enter to overwrite, Esc to cancel) ")
-    } else {
-        Block::bordered()
-    };
-    frame.render_widget(&input_block, input_area);
-    let input_inner = input_block.inner(input_area);
-    if input_inner.width == 0 || input_inner.height == 0 {
-        return;
-    }
-
-    let chip_area = Rect {
-        x: input_inner.x,
-        y: input_inner.y,
-        width: input_inner.width,
-        height: chips,
-    };
-    let text_area = Rect {
-        x: input_inner.x,
-        y: input_inner.y + chips,
-        width: input_inner.width,
-        height: input_inner.height - chips.min(input_inner.height),
-    };
-    if chips > 0 {
-        frame.render_widget(Paragraph::new(chip_lines(screen.pending)), chip_area);
-    }
-    let (input_lines, cursor_row, cursor_col) = input_view(
-        screen.input,
-        screen.cursor,
-        text_area.width as usize,
-        text_area.height as usize,
-    );
-    frame.render_widget(Paragraph::new(input_lines), text_area);
-    frame.set_cursor_position(Position::new(
-        text_area.x + cursor_col,
-        text_area.y + cursor_row,
-    ));
-}
-
-fn draw_tabs(frame: &mut Frame, area: Rect, tabs: &[TabInfo], active: usize) {
-    let spans: Vec<Span<'static>> = tabs
-        .iter()
-        .enumerate()
-        .map(|(i, tab)| {
-            let style = if i == active {
-                Style::default().bg(Color::DarkGray).bold()
-            } else {
-                Style::default()
-            };
-            Span::styled(
-                format!(
-                    " {}: {}{} ",
-                    i + 1,
-                    tab.title,
-                    if tab.streaming { " ●" } else { "" }
-                ),
-                style,
-            )
-        })
-        .chain([Span::styled(" + ", Style::default())])
-        .collect();
-    frame.render_widget(Paragraph::new(Line::from(spans)), area);
-}
-
-fn draw_popup(frame: &mut Frame, conv_area: Rect, items: &[String], selected: usize) {
-    let cap = items.len().min(conv_area.height.saturating_sub(2) as usize);
-    if cap == 0 {
-        return;
-    }
-    let start = (selected + 1).saturating_sub(cap);
-    let visible = &items[start..start + cap];
-    let width = visible
-        .iter()
-        .map(|m| m.width() + 4)
-        .max()
-        .expect("visible is non-empty")
-        .min(conv_area.width as usize) as u16;
-    let height = (cap + 2) as u16;
-    let area = Rect {
-        x: conv_area.x,
-        y: conv_area.bottom().saturating_sub(height),
-        width,
-        height,
-    };
-    let lines: Vec<Line> = visible
-        .iter()
-        .enumerate()
-        .map(|(i, m)| {
-            let style = if start + i == selected {
-                Style::default().bg(Color::DarkGray).bold()
-            } else {
-                Style::default()
-            };
-            Line::styled(format!(" {m} "), style)
-        })
-        .collect();
-    frame.render_widget(Paragraph::new(lines).block(Block::bordered()), area);
 }
 
 #[derive(Clone, Copy)]
@@ -711,74 +545,4 @@ fn char_index(row: &str, col: usize) -> usize {
         width += c.width().unwrap_or(0);
     }
     row.len()
-}
-
-fn wrap_segments(line: &str, width: usize) -> Vec<(usize, usize)> {
-    let width = width.max(1);
-    let mut segs = Vec::new();
-    let mut seg_start = 0;
-    let mut cur_w = 0;
-    let mut space_at: Option<usize> = None;
-    for (byte, c) in line.char_indices() {
-        let w = c.width().unwrap_or(0);
-        if c.is_whitespace() {
-            cur_w += w;
-            space_at = Some(byte + c.len_utf8());
-            continue;
-        }
-        if cur_w + w > width && cur_w > 0 {
-            match space_at {
-                Some(sb) if sb > seg_start => {
-                    segs.push((seg_start, sb));
-                    seg_start = sb;
-                }
-                _ => {
-                    segs.push((seg_start, byte));
-                    seg_start = byte;
-                }
-            }
-            cur_w = 0;
-        }
-        cur_w += w;
-        space_at = None;
-    }
-    segs.push((seg_start, line.len()));
-    segs
-}
-
-fn input_rows(input: &str, width: usize) -> usize {
-    input
-        .split('\n')
-        .map(|l| wrap_segments(l, width).len())
-        .sum()
-}
-
-fn input_view(
-    input: &str,
-    cursor: usize,
-    avail_w: usize,
-    avail_h: usize,
-) -> (Vec<Line<'_>>, u16, u16) {
-    let avail_h = avail_h.max(1);
-    let mut rows = Vec::new();
-    let (mut cursor_row, mut cursor_col) = (0, 0);
-    let mut line_start = 0;
-    for line in input.split('\n') {
-        let segs = wrap_segments(line, avail_w);
-        if (line_start..=line_start + line.len()).contains(&cursor) {
-            let at = cursor - line_start;
-            let seg = segs
-                .iter()
-                .position(|&(_, end)| at < end)
-                .unwrap_or(segs.len() - 1);
-            cursor_row = rows.len() + seg;
-            cursor_col = line[segs[seg].0..at].width();
-        }
-        rows.extend(segs.into_iter().map(|(s, e)| Line::from(&line[s..e])));
-        line_start += line.len() + 1;
-    }
-    let top = rows.len().saturating_sub(avail_h).min(cursor_row);
-    let rows = rows.into_iter().skip(top).take(avail_h).collect();
-    let cursor_col = cursor_col.min(avail_w.saturating_sub(1));
-    (rows, (cursor_row - top) as u16, cursor_col as u16)
 }

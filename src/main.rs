@@ -30,7 +30,7 @@ use skills::{SkillRegistry, Skills};
 use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender, unbounded_channel};
 use tool::ToolRegistry;
 use turn::{TaggedEvent, Turn};
-use ui::{ConversationView, Screen, TabInfo};
+use ui::{Conversation, ConversationView, InputBox, Popup, TabAction, TabsBar, TabInfo};
 
 struct TerminalModes;
 
@@ -265,21 +265,24 @@ impl App {
             ArgSource::Skills => tab.skills.names(),
             ArgSource::Efforts => self.llm.effort_names(),
         });
-        ui::draw(
-            frame,
-            &mut tab.view,
-            Screen {
-                messages: tab.chat.messages(),
-                input: tab.input.text(),
-                cursor: tab.input.cursor(),
-                pending: &tab.pending_images,
-                quit_pending: self.quit_pending,
-                rewind: tab.rewind,
-                popup: tab.completer.current(),
-                tabs,
-                active,
-            },
-        );
+        let popup = tab.completer.current().map(|(items, selected)| Popup {
+            items,
+            selected,
+        });
+        let tabs = TabsBar { tabs: &tabs, active };
+        let conversation = Conversation {
+            messages: tab.chat.messages(),
+            rewind: tab.rewind,
+        };
+        let input = InputBox {
+            text: tab.input.text(),
+            cursor: tab.input.cursor(),
+            pending: &tab.pending_images,
+            quit_pending: self.quit_pending,
+            rewind: tab.rewind,
+            has_selection: tab.view.has_selection(),
+        };
+        ui::draw(frame, &mut tab.view, &tabs, &conversation, &input, popup);
     }
 
     fn new_tab(&mut self) {
@@ -306,21 +309,12 @@ impl App {
         let ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
         let alt = key.modifiers.contains(KeyModifiers::ALT);
         let shift = key.modifiers.contains(KeyModifiers::SHIFT);
-        if alt && let KeyCode::Char(c @ '1'..='9') = key.code {
-            let idx = c as usize - '1' as usize;
-            if idx < self.tabs.len() {
-                self.active = idx;
-                self.quit_pending = false;
-                return;
+        if let Some(action) = TabsBar::on_key(key, self.tabs.len()) {
+            match action {
+                TabAction::Switch(idx) => self.active = idx,
+                TabAction::New => self.new_tab(),
+                TabAction::Close => self.close_active(),
             }
-        }
-        if alt && key.code == KeyCode::Char('t') {
-            self.new_tab();
-            self.quit_pending = false;
-            return;
-        }
-        if alt && key.code == KeyCode::Char('w') {
-            self.close_active();
             self.quit_pending = false;
             return;
         }
