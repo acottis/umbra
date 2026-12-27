@@ -4,11 +4,11 @@ mod popup;
 mod tabs;
 
 pub use conversation::{Conversation, ConversationView};
-pub use input::InputBox;
+pub use input::{InputBox, InputBoxState};
 pub use popup::Popup;
 pub use tabs::{TabAction, TabInfo, TabsBar};
 
-use crate::chat::Image;
+use crate::{Tab, chat::Image};
 use ratatui::{
     Frame,
     layout::{Constraint, Layout},
@@ -16,14 +16,19 @@ use ratatui::{
     text::{Line, Span},
 };
 
-pub fn draw(
-    frame: &mut Frame,
-    view: &mut ConversationView,
-    tabs: &TabsBar,
-    conversation: &Conversation,
-    input: &InputBox,
-    popup: Option<Popup>,
-) {
+pub fn draw(frame: &mut Frame, tab: &mut Tab, tabs: &TabsBar, quit_pending: bool) {
+    let conversation = Conversation {
+        messages: tab.chat.messages(),
+        rewind: tab.rewind,
+    };
+    let input = InputBox {
+        text: tab.input.text(),
+        cursor: tab.input.cursor(),
+        pending: &tab.pending_images,
+        quit_pending,
+        rewind: tab.rewind,
+        has_selection: tab.view.has_selection(),
+    };
     let inner = frame.area();
     let terminal_height = inner.height.max(3);
     let input_height = input.height(inner.width.saturating_sub(2) as usize, terminal_height);
@@ -34,12 +39,13 @@ pub fn draw(
     ])
     .areas(inner);
     frame.render_widget(tabs, tab_area);
-    frame.render_stateful_widget(conversation, conv_area, view);
-    if let Some(popup) = &popup {
-        frame.render_widget(popup, conv_area);
+    frame.render_stateful_widget(&conversation, conv_area, &mut tab.view);
+    if let Some((items, selected)) = tab.completer.current() {
+        let popup = Popup { items, selected };
+        frame.render_widget(&popup, conv_area);
     }
-    frame.render_widget(input, input_area);
-    if let Some(position) = input.cursor_position(input_area) {
+    frame.render_stateful_widget(&input, input_area, &mut tab.input_state);
+    if let Some(position) = tab.input_state.cursor {
         frame.set_cursor_position(position);
     }
 }

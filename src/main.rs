@@ -30,7 +30,7 @@ use skills::{SkillRegistry, Skills};
 use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender, unbounded_channel};
 use tool::ToolRegistry;
 use turn::{TaggedEvent, Turn};
-use ui::{Conversation, ConversationView, InputBox, Popup, TabAction, TabsBar, TabInfo};
+use ui::{ConversationView, InputBoxState, TabAction, TabsBar, TabInfo};
 
 struct TerminalModes;
 
@@ -61,6 +61,7 @@ struct Tab {
     id: u64,
     chat: Chat,
     input: InputEditor,
+    input_state: InputBoxState,
     view: ConversationView,
     completer: Completer,
     turn: Turn,
@@ -77,6 +78,7 @@ impl Tab {
             id,
             chat: Chat::default(),
             input: InputEditor::default(),
+            input_state: InputBoxState::default(),
             view: ConversationView::default(),
             completer: Completer::default(),
             turn: Turn::new(id, tx),
@@ -260,29 +262,15 @@ impl App {
                 streaming: tab.chat.is_streaming(),
             })
             .collect();
-        let tab = &mut self.tabs[active];
-        tab.completer.refresh(&tab.input, |source| match source {
-            ArgSource::Skills => tab.skills.names(),
-            ArgSource::Efforts => self.llm.effort_names(),
-        });
-        let popup = tab.completer.current().map(|(items, selected)| Popup {
-            items,
-            selected,
-        });
+        {
+            let tab = &mut self.tabs[active];
+            tab.completer.refresh(&tab.input, |source| match source {
+                ArgSource::Skills => tab.skills.names(),
+                ArgSource::Efforts => self.llm.effort_names(),
+            });
+        }
         let tabs = TabsBar { tabs: &tabs, active };
-        let conversation = Conversation {
-            messages: tab.chat.messages(),
-            rewind: tab.rewind,
-        };
-        let input = InputBox {
-            text: tab.input.text(),
-            cursor: tab.input.cursor(),
-            pending: &tab.pending_images,
-            quit_pending: self.quit_pending,
-            rewind: tab.rewind,
-            has_selection: tab.view.has_selection(),
-        };
-        ui::draw(frame, &mut tab.view, &tabs, &conversation, &input, popup);
+        ui::draw(frame, &mut self.tabs[active], &tabs, self.quit_pending);
     }
 
     fn new_tab(&mut self) {

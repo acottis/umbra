@@ -4,7 +4,7 @@ use ratatui::{
     buffer::Buffer,
     layout::{Position, Rect},
     text::Line,
-    widgets::{Block, Paragraph, Widget},
+    widgets::{Block, Paragraph, StatefulWidget, Widget},
 };
 use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
 
@@ -17,6 +17,11 @@ pub struct InputBox<'a> {
     pub quit_pending: bool,
     pub rewind: Option<usize>,
     pub has_selection: bool,
+}
+
+#[derive(Default)]
+pub struct InputBoxState {
+    pub cursor: Option<Position>,
 }
 
 impl InputBox<'_> {
@@ -40,36 +45,16 @@ impl InputBox<'_> {
         }
     }
 
-    fn text_area(&self, area: Rect) -> Rect {
-        let inner = self.block().inner(area);
-        Rect {
-            x: inner.x,
-            y: inner.y + self.pending.len() as u16,
-            width: inner.width,
-            height: inner.height.saturating_sub(self.pending.len() as u16),
-        }
-    }
-
-    pub fn cursor_position(&self, area: Rect) -> Option<Position> {
-        let text_area = self.text_area(area);
-        if text_area.width == 0 || text_area.height == 0 {
-            return None;
-        }
-        let (_, row, col) = input_view(
-            self.text,
-            self.cursor,
-            text_area.width as usize,
-            text_area.height as usize,
-        );
-        Some(Position::new(text_area.x + col, text_area.y + row))
-    }
 }
 
-impl Widget for &InputBox<'_> {
-    fn render(self, area: Rect, buf: &mut Buffer) {
-        self.block().render(area, buf);
+impl StatefulWidget for &InputBox<'_> {
+    type State = InputBoxState;
+
+    fn render(self, area: Rect, buf: &mut Buffer, state: &mut InputBoxState) {
         let inner = self.block().inner(area);
+        self.block().render(area, buf);
         if inner.width == 0 || inner.height == 0 {
+            state.cursor = None;
             return;
         }
         let chips = self.pending.len() as u16;
@@ -84,14 +69,24 @@ impl Widget for &InputBox<'_> {
                 buf,
             );
         }
-        let text_area = self.text_area(area);
-        let (input_lines, _, _) = input_view(
+        let text_area = Rect {
+            x: inner.x,
+            y: inner.y + chips,
+            width: inner.width,
+            height: inner.height.saturating_sub(chips),
+        };
+        if text_area.width == 0 || text_area.height == 0 {
+            state.cursor = None;
+            return;
+        }
+        let (input_lines, row, col) = input_view(
             self.text,
             self.cursor,
             text_area.width as usize,
             text_area.height as usize,
         );
         Paragraph::new(input_lines).render(text_area, buf);
+        state.cursor = Some(Position::new(text_area.x + col, text_area.y + row));
     }
 }
 

@@ -14,17 +14,21 @@ pub struct Popup<'a> {
 
 impl Widget for &Popup<'_> {
     fn render(self, area: Rect, buf: &mut Buffer) {
+        if self.items.is_empty() {
+            return;
+        }
+        let selected = self.selected.min(self.items.len() - 1);
         let cap = self.items.len().min(area.height.saturating_sub(2) as usize);
         if cap == 0 {
             return;
         }
-        let start = (self.selected + 1).saturating_sub(cap);
+        let start = (selected + 1).saturating_sub(cap);
         let visible = &self.items[start..start + cap];
         let width = visible
             .iter()
             .map(|m| m.width() + 4)
             .max()
-            .expect("visible is non-empty")
+            .unwrap_or(0)
             .min(area.width as usize) as u16;
         let height = (cap + 2) as u16;
         let popup_area = Rect {
@@ -37,7 +41,7 @@ impl Widget for &Popup<'_> {
             .iter()
             .enumerate()
             .map(|(i, m)| {
-                let style = if start + i == self.selected {
+                let style = if start + i == selected {
                     Style::default().bg(Color::DarkGray).bold()
                 } else {
                     Style::default()
