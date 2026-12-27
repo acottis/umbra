@@ -4,7 +4,7 @@ use std::io;
 
 use crate::chat::{Image, Message, Role};
 use crossterm::clipboard::CopyToClipboard;
-use crossterm::event::{MouseButton, MouseEvent, MouseEventKind};
+use crossterm::event::{KeyCode, KeyEvent, MouseButton, MouseEvent, MouseEventKind};
 use crossterm::execute;
 use ratatui::{
     Frame,
@@ -285,6 +285,26 @@ impl ConversationView {
             let shift = |y: u16| (y as i64 + delta).max(0) as u16;
             selection.anchor.y = shift(selection.anchor.y);
             selection.focus.y = shift(selection.focus.y);
+        }
+    }
+
+    pub fn on_selection_key(&mut self, key: KeyEvent, streaming: bool) -> bool {
+        if !self.has_selection() {
+            return false;
+        }
+        match key.code {
+            KeyCode::Char('y') if key.modifiers.is_empty() => {
+                self.copy_selection();
+                true
+            }
+            KeyCode::Esc if !streaming => {
+                self.clear_selection();
+                true
+            }
+            _ => {
+                self.clear_selection();
+                false
+            }
         }
     }
 

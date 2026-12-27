@@ -130,18 +130,8 @@ impl App {
     }
 
     fn on_key(&mut self, key: KeyEvent) {
-        if self.view.has_selection() {
-            match key.code {
-                KeyCode::Char('y') if key.modifiers.is_empty() => {
-                    self.view.copy_selection();
-                    return;
-                }
-                KeyCode::Esc if !self.chat.is_streaming() => {
-                    self.view.clear_selection();
-                    return;
-                }
-                _ => self.view.clear_selection(),
-            }
+        if self.view.on_selection_key(key, self.chat.is_streaming()) {
+            return;
         }
         if key.code == KeyCode::Char('c') && key.modifiers.contains(KeyModifiers::CONTROL) {
             if !self.input.is_empty() || !self.pending_images.is_empty() {
