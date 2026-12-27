@@ -6,8 +6,9 @@ use std::pin::Pin;
 use std::sync::Arc;
 
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
-use serde_json::{Value, json};
+use serde_json::Value;
 use tokio::io::AsyncReadExt;
+use umbra_macros::Schema;
 
 const MAX_FILE_BYTES: usize = 1024 * 1024;
 
@@ -86,22 +87,6 @@ fn invalid_input(message: impl Into<String>) -> io::Error {
     io::Error::new(io::ErrorKind::InvalidInput, message.into())
 }
 
-fn string_parameters(fields: &[(&str, &str)]) -> Value {
-    let properties: serde_json::Map<String, Value> = fields
-        .iter()
-        .map(|(name, description)| {
-            let schema = json!({ "type": "string", "description": description });
-            (name.to_string(), schema)
-        })
-        .collect();
-    let required: Vec<&str> = fields.iter().map(|(name, _)| *name).collect();
-    json!({
-        "type": "object",
-        "properties": properties,
-        "required": required,
-    })
-}
-
 async fn write_creating_parents(path: &str, content: &str) -> io::Result<()> {
     if let Some(parent) = Path::new(path).parent() {
         tokio::fs::create_dir_all(parent).await?;
@@ -149,8 +134,9 @@ async fn read_capped(path: &str) -> io::Result<String> {
     Ok(text)
 }
 
-#[derive(Deserialize)]
+#[derive(Deserialize, Schema)]
 struct OpenFileInput {
+    /// Full path of the file to open.
     path: String,
 }
 
@@ -166,7 +152,7 @@ impl Tool for OpenFile {
     const REQUIRES_APPROVAL: bool = false;
 
     fn parameters() -> Value {
-        string_parameters(&[("path", "Full path of the file to open.")])
+        OpenFileInput::parameters()
     }
 
     async fn call(&self, input: Self::Input) -> Result<Self::Output, String> {
@@ -176,9 +162,11 @@ impl Tool for OpenFile {
     }
 }
 
-#[derive(Deserialize)]
+#[derive(Deserialize, Schema)]
 struct WriteFileInput {
+    /// Full path of the file to write.
     path: String,
+    /// Complete new contents of the file.
     content: String,
 }
 
@@ -195,10 +183,7 @@ impl Tool for WriteFile {
     const REQUIRES_APPROVAL: bool = true;
 
     fn parameters() -> Value {
-        string_parameters(&[
-            ("path", "Full path of the file to write."),
-            ("content", "Complete new contents of the file."),
-        ])
+        WriteFileInput::parameters()
     }
 
     async fn call(&self, input: Self::Input) -> Result<Self::Output, String> {
@@ -209,10 +194,13 @@ impl Tool for WriteFile {
     }
 }
 
-#[derive(Deserialize)]
+#[derive(Deserialize, Schema)]
 struct EditFileInput {
+    /// Full path of the file to edit.
     path: String,
+    /// Exact text to replace, with enough context to be unique.
     old_string: String,
+    /// Text to put in its place.
     new_string: String,
 }
 
@@ -229,14 +217,7 @@ impl Tool for EditFile {
     const REQUIRES_APPROVAL: bool = true;
 
     fn parameters() -> Value {
-        string_parameters(&[
-            ("path", "Full path of the file to edit."),
-            (
-                "old_string",
-                "Exact text to replace, with enough context to be unique.",
-            ),
-            ("new_string", "Text to put in its place."),
-        ])
+        EditFileInput::parameters()
     }
 
     async fn call(&self, input: Self::Input) -> Result<Self::Output, String> {
