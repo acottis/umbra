@@ -72,24 +72,10 @@ struct App {
     running: bool,
 }
 
-fn push_skills_listing(chat: &mut Chat, skills: &SkillRegistry, inject: bool) {
-    if !skills.has_skills() {
-        chat.notice(skills.empty_listing());
-    } else if inject {
-        chat.push_developer(skills.listing());
-    } else {
-        chat.notice(skills.listing());
-    }
-    for diagnostic in skills.diagnostics() {
-        chat.notice(diagnostic.clone());
-    }
-}
-
 impl App {
     fn start() -> App {
-        let mut chat = Chat::default();
+        let chat = Chat::default();
         let skills = SkillRegistry::discover();
-        push_skills_listing(&mut chat, &skills, true);
         App {
             chat,
             input: InputEditor::default(),
@@ -313,9 +299,17 @@ impl App {
                 self.undone = None;
                 self.view = ConversationView::default();
                 self.skills.reset_activations();
-                push_skills_listing(&mut self.chat, &self.skills, true);
             }
-            Command::ListSkills => push_skills_listing(&mut self.chat, &self.skills, false),
+            Command::Skills => {
+                if self.skills.has_skills() {
+                    self.chat.push_developer(self.skills.listing());
+                } else {
+                    self.chat.notice(self.skills.empty_listing());
+                }
+                for diagnostic in self.skills.diagnostics() {
+                    self.chat.notice(diagnostic.clone());
+                }
+            }
             Command::ActivateSkill(Some(name)) => match self.skills.activate(&name) {
                 Ok(content) => self.chat.push_developer(content),
                 Err(e) => self.chat.notice(e.to_string()),
