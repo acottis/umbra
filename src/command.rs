@@ -8,6 +8,7 @@ pub enum ArgSource {
 
 pub enum Command {
     Quit,
+    Close,
     Clear,
     Skills,
     ActivateSkill(Option<String>),
@@ -30,6 +31,7 @@ const fn spec(
 
 const SPECS: &[Spec] = &[
     spec("/quit", &[], |_| Command::Quit),
+    spec("/close", &[], |_| Command::Close),
     spec("/new", &[], |_| Command::Clear),
     spec("/clear", &[], |_| Command::Clear),
     spec("/skills", &[], |_| Command::Skills),

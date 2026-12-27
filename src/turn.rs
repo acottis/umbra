@@ -1,10 +1,10 @@
 use futures::future::join_all;
-use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender, unbounded_channel};
+use tokio::sync::mpsc::UnboundedSender;
 use tokio::task::JoinHandle;
 
 use crate::chat::{Chat, ToolCall};
 use crate::client::{Effort, LlmClient, StreamEvent};
-use crate::skills::SkillRegistry;
+use crate::skills::Skills;
 use crate::tool::{ToolRegistry, ToolRun};
 
 pub enum TurnEvent {
@@ -14,68 +14,62 @@ pub enum TurnEvent {
     SupportedEfforts(Vec<Effort>),
 }
 
+pub struct TaggedEvent {
+    pub id: u64,
+    pub epoch: u64,
+    pub event: TurnEvent,
+}
+
 pub struct Turn {
     pending: Vec<ToolCall>,
     handle: Option<JoinHandle<()>>,
     epoch: u64,
-    tx: UnboundedSender<(u64, TurnEvent)>,
-    rx: UnboundedReceiver<(u64, TurnEvent)>,
+    id: u64,
+    tx: UnboundedSender<TaggedEvent>,
 }
 
 impl Turn {
-    pub fn new() -> Self {
-        let (tx, rx) = unbounded_channel();
+    pub fn new(id: u64, tx: UnboundedSender<TaggedEvent>) -> Self {
         Self {
             pending: Vec::new(),
             handle: None,
             epoch: 0,
+            id,
             tx,
-            rx,
-        }
-    }
-
-    fn current(&self, (epoch, event): (u64, TurnEvent)) -> Option<TurnEvent> {
-        let live = epoch == self.epoch || matches!(event, TurnEvent::SupportedEfforts(_));
-        live.then_some(event)
-    }
-
-    pub async fn next_event(&mut self) -> Option<TurnEvent> {
-        loop {
-            let tagged = self.rx.recv().await?;
-            if let Some(event) = self.current(tagged) {
-                return Some(event);
-            }
-        }
-    }
-
-    pub fn try_next_event(&mut self) -> Option<TurnEvent> {
-        loop {
-            let tagged = self.rx.try_recv().ok()?;
-            if let Some(event) = self.current(tagged) {
-                return Some(event);
-            }
         }
     }
 
     pub fn load_supported_efforts(&self, llm: &LlmClient) {
         let fetch = llm.fetch_supported_efforts();
-        let (tx, epoch) = (self.tx.clone(), self.epoch);
+        let (tx, id, epoch) = (self.tx.clone(), self.id, self.epoch);
         tokio::spawn(async move {
             if let Some(efforts) = fetch.await {
-                let _ = tx.send((epoch, TurnEvent::SupportedEfforts(efforts)));
+                let _ = tx.send(TaggedEvent {
+                    id,
+                    epoch,
+                    event: TurnEvent::SupportedEfforts(efforts),
+                });
             }
         });
     }
 
     pub fn start(&mut self, chat: &mut Chat, llm: &LlmClient, tools: &ToolRegistry) {
         chat.begin_turn();
-        let (tx, epoch) = (self.tx.clone(), self.epoch);
+        let (tx, id, epoch) = (self.tx.clone(), self.id, self.epoch);
         let events = tx.clone();
         let response = llm.stream(chat.messages(), tools.specs(), move |event| {
-            let _ = events.send((epoch, TurnEvent::Stream(event)));
+            let _ = events.send(TaggedEvent {
+                id,
+                epoch,
+                event: TurnEvent::Stream(event),
+            });
         });
         self.handle = Some(tokio::spawn(async move {
-            let _ = tx.send((epoch, TurnEvent::StreamEnded(response.await)));
+            let _ = tx.send(TaggedEvent {
+                id,
+                epoch,
+                event: TurnEvent::StreamEnded(response.await),
+            });
         }));
     }
 
@@ -90,12 +84,15 @@ impl Turn {
 
     pub fn on_event(
         &mut self,
-        event: TurnEvent,
+        TaggedEvent { epoch, event, .. }: TaggedEvent,
         chat: &mut Chat,
         llm: &mut LlmClient,
         tools: &ToolRegistry,
-        skills: &mut SkillRegistry,
+        skills: &mut Skills,
     ) {
+        if epoch != self.epoch && !matches!(event, TurnEvent::SupportedEfforts(_)) {
+            return;
+        }
         match event {
             TurnEvent::Stream(StreamEvent::Delta(text)) => chat.append_delta(&text),
             TurnEvent::Stream(StreamEvent::ReasoningDelta { item_id, text }) => {
@@ -120,7 +117,7 @@ impl Turn {
         }
     }
 
-    fn finish(&mut self, chat: &mut Chat, tools: &ToolRegistry, skills: &mut SkillRegistry) {
+    fn finish(&mut self, chat: &mut Chat, tools: &ToolRegistry, skills: &mut Skills) {
         if self.pending.is_empty() {
             chat.end_turn();
             return;
@@ -132,13 +129,18 @@ impl Turn {
                 (call, run)
             })
             .collect();
-        let (tx, epoch) = (self.tx.clone(), self.epoch);
+        let (tx, id, epoch) = (self.tx.clone(), self.id, self.epoch);
         self.handle = Some(tokio::spawn(async move {
-            let results = join_all(runs.into_iter().map(|(call, run)| async move {
-                (call, run.await)
-            }))
+            let results = join_all(
+                runs.into_iter()
+                    .map(|(call, run)| async move { (call, run.await) }),
+            )
             .await;
-            let _ = tx.send((epoch, TurnEvent::ToolResults(results)));
+            let _ = tx.send(TaggedEvent {
+                id,
+                epoch,
+                event: TurnEvent::ToolResults(results),
+            });
         }));
     }
 }

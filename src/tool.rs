@@ -7,7 +7,7 @@ use futures::future::{self, BoxFuture};
 use serde::Deserialize;
 use serde_json::{Value, json};
 
-use crate::skills::SkillRegistry;
+use crate::skills::Skills;
 
 const MAX_FILE_BYTES: usize = 1024 * 1024;
 
@@ -17,7 +17,7 @@ pub struct ToolSpec {
     pub name: &'static str,
     pub description: Option<&'static str>,
     pub parameters: Value,
-    start: fn(&str, &mut SkillRegistry) -> serde_json::Result<ToolRun>,
+    start: fn(&str, &mut Skills) -> serde_json::Result<ToolRun>,
 }
 
 #[derive(Deserialize)]
@@ -56,7 +56,7 @@ fn invalid_input(message: impl Into<String>) -> io::Error {
     io::Error::new(io::ErrorKind::InvalidInput, message.into())
 }
 
-fn load_skill(arguments: &str, skills: &mut SkillRegistry) -> serde_json::Result<ToolRun> {
+fn load_skill(arguments: &str, skills: &mut Skills) -> serde_json::Result<ToolRun> {
     let args: LoadSkillArgs = serde_json::from_str(arguments)?;
     let output = skills
         .activate(&args.name)
@@ -64,7 +64,7 @@ fn load_skill(arguments: &str, skills: &mut SkillRegistry) -> serde_json::Result
     Ok(future::ready(output).boxed())
 }
 
-fn open_file(arguments: &str, _: &mut SkillRegistry) -> serde_json::Result<ToolRun> {
+fn open_file(arguments: &str, _: &mut Skills) -> serde_json::Result<ToolRun> {
     let args: OpenFileArgs = serde_json::from_str(arguments)?;
     Ok(blocking(move || {
         read_capped(&args.path)
@@ -72,7 +72,7 @@ fn open_file(arguments: &str, _: &mut SkillRegistry) -> serde_json::Result<ToolR
     }))
 }
 
-fn write_file(arguments: &str, _: &mut SkillRegistry) -> serde_json::Result<ToolRun> {
+fn write_file(arguments: &str, _: &mut Skills) -> serde_json::Result<ToolRun> {
     let args: WriteFileArgs = serde_json::from_str(arguments)?;
     Ok(blocking(move || {
         write_creating_parents(&args.path, &args.content)
@@ -81,7 +81,7 @@ fn write_file(arguments: &str, _: &mut SkillRegistry) -> serde_json::Result<Tool
     }))
 }
 
-fn edit_file(arguments: &str, _: &mut SkillRegistry) -> serde_json::Result<ToolRun> {
+fn edit_file(arguments: &str, _: &mut Skills) -> serde_json::Result<ToolRun> {
     let args: EditFileArgs = serde_json::from_str(arguments)?;
     Ok(blocking(move || {
         replace_unique(&args.path, &args.old_string, &args.new_string)
@@ -204,7 +204,7 @@ impl ToolRegistry {
         &self.specs
     }
 
-    pub fn start(&self, name: &str, arguments: &str, skills: &mut SkillRegistry) -> ToolRun {
+    pub fn start(&self, name: &str, arguments: &str, skills: &mut Skills) -> ToolRun {
         let started = match self.specs.iter().find(|spec| spec.name == name) {
             Some(spec) => (spec.start)(arguments, skills)
                 .map_err(|e| format!("error: invalid arguments: {e}")),

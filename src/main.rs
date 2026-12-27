@@ -9,6 +9,7 @@ mod turn;
 mod ui;
 
 use std::io;
+use std::sync::Arc;
 
 use chat::{Chat, Image, Message, Role};
 use client::{EffortError, LlmClient};
@@ -25,10 +26,11 @@ use crossterm::execute;
 use futures::StreamExt;
 use input::InputEditor;
 use ratatui::{DefaultTerminal, Frame};
-use skills::SkillRegistry;
+use skills::{SkillRegistry, Skills};
+use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender, unbounded_channel};
 use tool::ToolRegistry;
-use turn::Turn;
-use ui::{ConversationView, Screen};
+use turn::{TaggedEvent, Turn};
+use ui::{ConversationView, Screen, TabInfo};
 
 struct TerminalModes;
 
@@ -55,167 +57,92 @@ impl Drop for TerminalModes {
     }
 }
 
-struct App {
+struct Tab {
+    id: u64,
     chat: Chat,
     input: InputEditor,
     view: ConversationView,
     completer: Completer,
-    llm: LlmClient,
-    skills: SkillRegistry,
-    tools: ToolRegistry,
     turn: Turn,
     pending_images: Vec<Image>,
     rewind: Option<usize>,
     live_draft: Option<(String, Vec<Image>)>,
     undone: Option<(usize, Vec<Message>)>,
-    quit_pending: bool,
-    running: bool,
+    skills: Skills,
 }
 
-impl App {
-    fn start() -> App {
-        let chat = Chat::default();
-        let skills = SkillRegistry::discover();
-        App {
-            chat,
+impl Tab {
+    fn new(id: u64, tx: UnboundedSender<TaggedEvent>, registry: Arc<SkillRegistry>) -> Tab {
+        Tab {
+            id,
+            chat: Chat::default(),
             input: InputEditor::default(),
             view: ConversationView::default(),
             completer: Completer::default(),
-            llm: LlmClient::from_env(),
-            skills,
-            tools: ToolRegistry::new(),
-            turn: Turn::new(),
+            turn: Turn::new(id, tx),
             pending_images: Vec::new(),
             rewind: None,
             live_draft: None,
             undone: None,
-            quit_pending: false,
-            running: true,
+            skills: Skills::new(registry),
         }
     }
 
-    fn render(&mut self, frame: &mut Frame) {
-        let (skills, llm) = (&self.skills, &self.llm);
-        self.completer.refresh(&self.input, |source| match source {
-            ArgSource::Skills => skills.names(),
-            ArgSource::Efforts => llm.effort_names(),
-        });
-        ui::draw(
-            frame,
-            &mut self.view,
-            Screen {
-                messages: self.chat.messages(),
-                input: self.input.text(),
-                cursor: self.input.cursor(),
-                pending: &self.pending_images,
-                quit_pending: self.quit_pending,
-                rewind: self.rewind,
-                popup: self.completer.current(),
-            },
-        );
-    }
-
-    fn on_key(&mut self, key: KeyEvent) {
-        if self.view.on_selection_key(key, self.chat.is_streaming()) {
-            return;
-        }
-        if key.code == KeyCode::Char('c') && key.modifiers.contains(KeyModifiers::CONTROL) {
-            if !self.input.is_empty() || !self.pending_images.is_empty() {
-                self.input.clear();
-                self.pending_images.clear();
-                self.rewind = None;
-                self.live_draft = None;
-            } else if self.quit_pending {
-                self.running = false;
-            } else {
-                self.quit_pending = true;
-            }
-            return;
-        }
-        self.quit_pending = false;
-        let ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
-        let alt = key.modifiers.contains(KeyModifiers::ALT);
-        match key.code {
-            KeyCode::Esc if self.chat.is_streaming() => self.turn.cancel(&mut self.chat),
-            KeyCode::Esc if self.input.history_mode() => self.input.cancel_history(),
-            KeyCode::Esc if self.rewind.is_some() => self.cancel_rewind(),
-            KeyCode::Esc => self.completer.dismiss(self.input.head()),
-            KeyCode::Enter if alt || ctrl || key.modifiers.contains(KeyModifiers::SHIFT) => {
-                self.input.insert_char('\n')
-            }
-            KeyCode::Enter => self.submit(),
-            KeyCode::Up if alt => self.rewind_step(true),
-            KeyCode::Down if alt => self.rewind_step(false),
-            KeyCode::Up | KeyCode::Down => {
-                let up = key.code == KeyCode::Up;
-                let browsing = self.input.history_mode();
-                if up && (browsing || !(self.input.move_up() || self.completer.cycle(-1))) {
-                    self.input.history_prev();
-                } else if !up && (browsing || !(self.input.move_down() || self.completer.cycle(1)))
-                {
-                    self.input.history_next();
-                }
-            }
-            KeyCode::Backspace => {
-                if self.input.text().is_empty() {
-                    self.pending_images.pop();
-                } else {
-                    self.input.backspace();
-                }
-            }
-            KeyCode::Delete => self.input.delete(),
-            KeyCode::Left if ctrl || alt => self.input.move_word_left(),
-            KeyCode::Right if ctrl || alt => self.input.move_word_right(),
-            KeyCode::Left => self.input.move_left(),
-            KeyCode::Right => self.input.move_right(),
-            KeyCode::Home => self.input.line_home(),
-            KeyCode::End => self.input.line_end(),
-            KeyCode::Tab => self.completer.accept(&mut self.input),
-            KeyCode::Char('z') if ctrl => self.undo_rewind(),
-            KeyCode::Char('w') if ctrl => self.input.delete_word_left(),
-            KeyCode::Char('v') | KeyCode::Char('p') if ctrl => self.paste_image(),
-            KeyCode::PageUp => self.view.page_up(),
-            KeyCode::PageDown => self.view.page_down(),
-            KeyCode::Char(c)
-                if key.modifiers.is_empty() || key.modifiers == KeyModifiers::SHIFT =>
+    fn title(&self) -> String {
+        for message in self.chat.messages() {
+            if let Message::Chat(m) = message
+                && m.role == Role::User
             {
-                self.input.insert_char(c);
+                let first = m.text.lines().next().unwrap_or("").trim();
+                if !first.is_empty() {
+                    return first.chars().take(28).collect();
+                }
             }
-            _ => {}
         }
+        "New chat".to_string()
     }
 
-    fn submit(&mut self) {
+    fn clear(&mut self) {
+        self.turn.cancel(&mut self.chat);
+        self.chat.clear();
+        self.pending_images.clear();
+        self.rewind = None;
+        self.live_draft = None;
+        self.undone = None;
+        self.view = ConversationView::default();
+        self.skills.reset_activations();
+    }
+
+    fn submit(&mut self, llm: &LlmClient, tools: &ToolRegistry) -> Option<Command> {
         let text = self.input.text().trim().to_string();
         let command = command::parse(&text);
         if (text.is_empty() && self.pending_images.is_empty())
             || (self.chat.is_streaming() && command.is_none())
         {
-            return;
+            return None;
         }
         self.input.commit(&text);
-        match command {
-            Some(command) => self.run_command(command),
-            None => {
-                self.undone = None;
-                if let Some(idx) = self.rewind.take()
-                    && idx <= self.chat.messages().len()
-                {
-                    if self.chat.messages()[idx..]
-                        .iter()
-                        .any(|m| matches!(m, Message::Chat(m) if m.role == Role::Developer))
-                    {
-                        self.skills.reset_activations();
-                    }
-                    self.undone = Some((idx, self.chat.drain_from(idx)));
-                    self.live_draft = None;
-                    self.view = ConversationView::default();
-                }
-                let images = std::mem::take(&mut self.pending_images);
-                self.chat.push_user(text, images);
-                self.turn.start(&mut self.chat, &self.llm, &self.tools);
-            }
+        if let Some(command) = command {
+            return Some(command);
         }
+        self.undone = None;
+        if let Some(idx) = self.rewind.take()
+            && idx <= self.chat.messages().len()
+        {
+            if self.chat.messages()[idx..]
+                .iter()
+                .any(|m| matches!(m, Message::Chat(m) if m.role == Role::Developer))
+            {
+                self.skills.reset_activations();
+            }
+            self.undone = Some((idx, self.chat.drain_from(idx)));
+            self.live_draft = None;
+            self.view = ConversationView::default();
+        }
+        let images = std::mem::take(&mut self.pending_images);
+        self.chat.push_user(text, images);
+        self.turn.start(&mut self.chat, llm, tools);
+        None
     }
 
     fn rewind_step(&mut self, back: bool) {
@@ -286,35 +213,231 @@ impl App {
             None => self.chat.notice("no image in clipboard".to_string()),
         }
     }
+}
+
+struct App {
+    tabs: Vec<Tab>,
+    active: usize,
+    next_id: u64,
+    registry: Arc<SkillRegistry>,
+    tx: UnboundedSender<TaggedEvent>,
+    rx: UnboundedReceiver<TaggedEvent>,
+    llm: LlmClient,
+    tools: ToolRegistry,
+    quit_pending: bool,
+    running: bool,
+}
+
+impl App {
+    fn start() -> App {
+        let registry = Arc::new(SkillRegistry::discover());
+        let (tx, rx) = unbounded_channel();
+        App {
+            tabs: vec![Tab::new(0, tx.clone(), Arc::clone(&registry))],
+            active: 0,
+            next_id: 1,
+            registry,
+            tx,
+            rx,
+            llm: LlmClient::from_env(),
+            tools: ToolRegistry::new(),
+            quit_pending: false,
+            running: true,
+        }
+    }
+
+    fn active_tab(&mut self) -> &mut Tab {
+        &mut self.tabs[self.active]
+    }
+
+    fn render(&mut self, frame: &mut Frame) {
+        let active = self.active;
+        let tabs: Vec<TabInfo> = self
+            .tabs
+            .iter()
+            .map(|tab| TabInfo {
+                title: tab.title(),
+                streaming: tab.chat.is_streaming(),
+            })
+            .collect();
+        let tab = &mut self.tabs[active];
+        tab.completer.refresh(&tab.input, |source| match source {
+            ArgSource::Skills => tab.skills.names(),
+            ArgSource::Efforts => self.llm.effort_names(),
+        });
+        ui::draw(
+            frame,
+            &mut tab.view,
+            Screen {
+                messages: tab.chat.messages(),
+                input: tab.input.text(),
+                cursor: tab.input.cursor(),
+                pending: &tab.pending_images,
+                quit_pending: self.quit_pending,
+                rewind: tab.rewind,
+                popup: tab.completer.current(),
+                tabs,
+                active,
+            },
+        );
+    }
+
+    fn new_tab(&mut self) {
+        let id = self.next_id;
+        self.next_id += 1;
+        self.tabs
+            .push(Tab::new(id, self.tx.clone(), Arc::clone(&self.registry)));
+        self.active = self.tabs.len() - 1;
+    }
+
+    fn close_active(&mut self) {
+        if let Some(tab) = self.tabs.get_mut(self.active) {
+            tab.turn.cancel(&mut tab.chat);
+        }
+        self.tabs.remove(self.active);
+        if self.tabs.is_empty() {
+            self.running = false;
+        } else {
+            self.active = self.active.min(self.tabs.len() - 1);
+        }
+    }
+
+    fn on_key(&mut self, key: KeyEvent) {
+        let ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
+        let alt = key.modifiers.contains(KeyModifiers::ALT);
+        let shift = key.modifiers.contains(KeyModifiers::SHIFT);
+        if alt && let KeyCode::Char(c @ '1'..='9') = key.code {
+            let idx = c as usize - '1' as usize;
+            if idx < self.tabs.len() {
+                self.active = idx;
+                self.quit_pending = false;
+                return;
+            }
+        }
+        if alt && key.code == KeyCode::Char('t') {
+            self.new_tab();
+            self.quit_pending = false;
+            return;
+        }
+        if alt && key.code == KeyCode::Char('w') {
+            self.close_active();
+            self.quit_pending = false;
+            return;
+        }
+        {
+            let tab = self.active_tab();
+            if tab.view.on_selection_key(key, tab.chat.is_streaming()) {
+                return;
+            }
+        }
+        if key.code == KeyCode::Char('c') && ctrl {
+            let tab = self.active_tab();
+            if !tab.input.is_empty() || !tab.pending_images.is_empty() {
+                tab.input.clear();
+                tab.pending_images.clear();
+                tab.rewind = None;
+                tab.live_draft = None;
+            } else if self.quit_pending {
+                self.running = false;
+            } else {
+                self.quit_pending = true;
+            }
+            return;
+        }
+        self.quit_pending = false;
+        let streaming = self.active_tab().chat.is_streaming();
+        match key.code {
+            KeyCode::Esc if streaming => {
+                let tab = self.active_tab();
+                tab.turn.cancel(&mut tab.chat);
+            }
+            KeyCode::Esc if self.active_tab().input.history_mode() => {
+                self.active_tab().input.cancel_history()
+            }
+            KeyCode::Esc if self.active_tab().rewind.is_some() => self.active_tab().cancel_rewind(),
+            KeyCode::Esc => {
+                let tab = self.active_tab();
+                tab.completer.dismiss(tab.input.head());
+            }
+            KeyCode::Enter if alt || ctrl || shift => self.active_tab().input.insert_char('\n'),
+            KeyCode::Enter => {
+                if let Some(command) = self.tabs[self.active].submit(&self.llm, &self.tools) {
+                    self.run_command(command);
+                }
+            }
+            KeyCode::Up if alt => self.active_tab().rewind_step(true),
+            KeyCode::Down if alt => self.active_tab().rewind_step(false),
+            KeyCode::Up | KeyCode::Down => {
+                let up = key.code == KeyCode::Up;
+                let tab = self.active_tab();
+                let browsing = tab.input.history_mode();
+                if up && (browsing || !(tab.input.move_up() || tab.completer.cycle(-1))) {
+                    tab.input.history_prev();
+                } else if !up && (browsing || !(tab.input.move_down() || tab.completer.cycle(1)))
+                {
+                    tab.input.history_next();
+                }
+            }
+            KeyCode::Backspace => {
+                let tab = self.active_tab();
+                if tab.input.text().is_empty() {
+                    tab.pending_images.pop();
+                } else {
+                    tab.input.backspace();
+                }
+            }
+            KeyCode::Delete => self.active_tab().input.delete(),
+            KeyCode::Left if ctrl || alt => self.active_tab().input.move_word_left(),
+            KeyCode::Right if ctrl || alt => self.active_tab().input.move_word_right(),
+            KeyCode::Left => self.active_tab().input.move_left(),
+            KeyCode::Right => self.active_tab().input.move_right(),
+            KeyCode::Home => self.active_tab().input.line_home(),
+            KeyCode::End => self.active_tab().input.line_end(),
+            KeyCode::Tab => {
+                let tab = self.active_tab();
+                tab.completer.accept(&mut tab.input);
+            }
+            KeyCode::Char('z') if ctrl => self.active_tab().undo_rewind(),
+            KeyCode::Char('w') if ctrl => self.active_tab().input.delete_word_left(),
+            KeyCode::Char('v') | KeyCode::Char('p') if ctrl => self.active_tab().paste_image(),
+            KeyCode::PageUp => self.active_tab().view.page_up(),
+            KeyCode::PageDown => self.active_tab().view.page_down(),
+            KeyCode::Char(c)
+                if key.modifiers.is_empty() || key.modifiers == KeyModifiers::SHIFT =>
+            {
+                self.active_tab().input.insert_char(c);
+            }
+            _ => {}
+        }
+    }
 
     fn run_command(&mut self, command: Command) {
         match command {
             Command::Quit => self.running = false,
-            Command::Clear => {
-                self.turn.cancel(&mut self.chat);
-                self.chat.clear();
-                self.pending_images.clear();
-                self.rewind = None;
-                self.live_draft = None;
-                self.undone = None;
-                self.view = ConversationView::default();
-                self.skills.reset_activations();
-            }
+            Command::Close => self.close_active(),
+            Command::Clear => self.active_tab().clear(),
             Command::Skills => {
-                if self.skills.has_skills() {
-                    self.chat.push_developer(self.skills.listing());
+                let tab = self.active_tab();
+                if tab.skills.has_skills() {
+                    tab.chat.push_developer(tab.skills.listing());
                 } else {
-                    self.chat.notice(self.skills.empty_listing());
+                    tab.chat.notice(tab.skills.empty_listing());
                 }
-                for diagnostic in self.skills.diagnostics() {
-                    self.chat.notice(diagnostic.clone());
+                for diagnostic in tab.skills.diagnostics() {
+                    tab.chat.notice(diagnostic.clone());
                 }
             }
-            Command::ActivateSkill(Some(name)) => match self.skills.activate(&name) {
-                Ok(content) => self.chat.push_developer(content),
-                Err(e) => self.chat.notice(e.to_string()),
-            },
-            Command::ActivateSkill(None) => self.chat.notice("usage: /skill <name>".to_string()),
+            Command::ActivateSkill(Some(name)) => {
+                let tab = self.active_tab();
+                match tab.skills.activate(&name) {
+                    Ok(content) => tab.chat.push_developer(content),
+                    Err(e) => tab.chat.notice(e.to_string()),
+                }
+            }
+            Command::ActivateSkill(None) => self
+                .active_tab()
+                .chat
+                .notice("usage: /skill <name>".to_string()),
             Command::Reasoning(name) => self.set_reasoning(name),
         }
     }
@@ -334,7 +457,7 @@ impl App {
                 }
             },
         };
-        self.chat.notice(notice);
+        self.active_tab().chat.notice(notice);
     }
 
     fn on_terminal_event(&mut self, event: Option<io::Result<Event>>) -> bool {
@@ -344,10 +467,14 @@ impl App {
                 true
             }
             Some(Ok(Event::Paste(text))) => {
-                self.input.insert_str(&text);
+                let tab = self.active_tab();
+                tab.input.insert_str(&text);
                 true
             }
-            Some(Ok(Event::Mouse(mouse))) => self.view.on_mouse(mouse, self.chat.messages()),
+            Some(Ok(Event::Mouse(mouse))) => {
+                let tab = self.active_tab();
+                tab.view.on_mouse(mouse, tab.chat.messages())
+            }
             Some(Ok(Event::Resize(..))) => true,
             Some(Err(_)) | None => {
                 self.running = false;
@@ -357,28 +484,31 @@ impl App {
         }
     }
 
+    fn on_turn_event(&mut self, tagged: TaggedEvent) {
+        let (tabs, llm, tools) = (&mut self.tabs, &mut self.llm, &self.tools);
+        let Some(tab) = tabs.iter_mut().find(|tab| tab.id == tagged.id) else {
+            return;
+        };
+        tab.turn.on_event(tagged, &mut tab.chat, llm, tools, &mut tab.skills);
+    }
+
     async fn run(&mut self, terminal: &mut DefaultTerminal) -> io::Result<()> {
-        self.turn.load_supported_efforts(&self.llm);
+        if let Some(tab) = self.tabs.first_mut() {
+            tab.turn.load_supported_efforts(&self.llm);
+        }
         let mut term_events = EventStream::new();
         let mut dirty = true;
         while self.running {
             if dirty {
                 terminal.draw(|frame| self.render(frame))?;
             }
-
             dirty = tokio::select! {
                 term_event = term_events.next() => self.on_terminal_event(term_event),
-                event = self.turn.next_event() => {
-                    let mut next = event;
-                    while let Some(event) = next {
-                        self.turn.on_event(
-                            event,
-                            &mut self.chat,
-                            &mut self.llm,
-                            &self.tools,
-                            &mut self.skills,
-                        );
-                        next = self.turn.try_next_event();
+                tagged = self.rx.recv() => {
+                    let mut next = tagged;
+                    while let Some(tagged) = next {
+                        self.on_turn_event(tagged);
+                        next = self.rx.try_recv().ok();
                     }
                     true
                 }

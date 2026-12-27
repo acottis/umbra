@@ -484,6 +484,11 @@ impl ConversationView {
     }
 }
 
+pub struct TabInfo {
+    pub title: String,
+    pub streaming: bool,
+}
+
 pub struct Screen<'a> {
     pub messages: &'a [Message],
     pub input: &'a str,
@@ -492,6 +497,8 @@ pub struct Screen<'a> {
     pub quit_pending: bool,
     pub rewind: Option<usize>,
     pub popup: Option<(&'a [String], usize)>,
+    pub tabs: Vec<TabInfo>,
+    pub active: usize,
 }
 
 pub fn draw(frame: &mut Frame, view: &mut ConversationView, screen: Screen) {
@@ -503,8 +510,13 @@ pub fn draw(frame: &mut Frame, view: &mut ConversationView, screen: Screen) {
         .min(terminal_height as usize) as u16;
     let chips = screen.pending.len() as u16;
     let input_height = (rows + chips + INPUT_BORDER_ROWS).min(terminal_height);
-    let [conv_area, input_area] =
-        Layout::vertical([Constraint::Min(1), Constraint::Length(input_height)]).areas(inner);
+    let [tab_area, conv_area, input_area] = Layout::vertical([
+        Constraint::Length(1),
+        Constraint::Min(1),
+        Constraint::Length(input_height),
+    ])
+    .areas(inner);
+    draw_tabs(frame, tab_area, &screen.tabs, screen.active);
 
     view.render(frame, conv_area, screen.messages, screen.rewind);
     if let Some((items, selected)) = screen.popup {
@@ -552,6 +564,31 @@ pub fn draw(frame: &mut Frame, view: &mut ConversationView, screen: Screen) {
         text_area.x + cursor_col,
         text_area.y + cursor_row,
     ));
+}
+
+fn draw_tabs(frame: &mut Frame, area: Rect, tabs: &[TabInfo], active: usize) {
+    let spans: Vec<Span<'static>> = tabs
+        .iter()
+        .enumerate()
+        .map(|(i, tab)| {
+            let style = if i == active {
+                Style::default().bg(Color::DarkGray).bold()
+            } else {
+                Style::default()
+            };
+            Span::styled(
+                format!(
+                    " {}: {}{} ",
+                    i + 1,
+                    tab.title,
+                    if tab.streaming { " ●" } else { "" }
+                ),
+                style,
+            )
+        })
+        .chain([Span::styled(" + ", Style::default())])
+        .collect();
+    frame.render_widget(Paragraph::new(Line::from(spans)), area);
 }
 
 fn draw_popup(frame: &mut Frame, conv_area: Rect, items: &[String], selected: usize) {

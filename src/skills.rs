@@ -2,6 +2,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 use serde::Deserialize;
 
@@ -23,7 +24,6 @@ pub struct Skill {
 pub struct SkillRegistry {
     skills: BTreeMap<String, Skill>,
     diagnostics: Vec<String>,
-    activated: BTreeSet<String>,
 }
 
 impl SkillRegistry {
@@ -40,12 +40,7 @@ impl SkillRegistry {
         Self {
             skills,
             diagnostics,
-            activated: BTreeSet::new(),
         }
-    }
-
-    pub fn reset_activations(&mut self) {
-        self.activated.clear();
     }
 
     pub fn names(&self) -> Vec<&str> {
@@ -82,7 +77,7 @@ impl SkillRegistry {
         &self.diagnostics
     }
 
-    pub fn activate(&mut self, name: &str) -> Result<String, String> {
+    fn get(&self, name: &str) -> Result<&Skill, String> {
         let Some(skill) = self.skills.get(name) else {
             return Err(if self.skills.is_empty() {
                 "no skills available".to_string()
@@ -91,6 +86,49 @@ impl SkillRegistry {
                 format!("no skill named '{name}'; available: {available}")
             });
         };
+        Ok(skill)
+    }
+}
+
+pub struct Skills {
+    registry: Arc<SkillRegistry>,
+    activated: BTreeSet<String>,
+}
+
+impl Skills {
+    pub fn new(registry: Arc<SkillRegistry>) -> Self {
+        Self {
+            registry,
+            activated: BTreeSet::new(),
+        }
+    }
+
+    pub fn names(&self) -> Vec<&str> {
+        self.registry.names()
+    }
+
+    pub fn has_skills(&self) -> bool {
+        self.registry.has_skills()
+    }
+
+    pub fn listing(&self) -> String {
+        self.registry.listing()
+    }
+
+    pub fn empty_listing(&self) -> String {
+        self.registry.empty_listing()
+    }
+
+    pub fn diagnostics(&self) -> &[String] {
+        self.registry.diagnostics()
+    }
+
+    pub fn reset_activations(&mut self) {
+        self.activated.clear();
+    }
+
+    pub fn activate(&mut self, name: &str) -> Result<String, String> {
+        let skill = self.registry.get(name)?;
         if !self.activated.insert(name.to_string()) {
             return Err(format!(
                 "skill '{name}' is already active in this conversation"

@@ -9,8 +9,8 @@ use async_openai::{
     types::responses::{
         CreateResponse, CreateResponseArgs, EasyInputContent, EasyInputMessage, FunctionCallOutput,
         FunctionCallOutputItemParam, FunctionTool, InputContent, InputImageContent, InputItem,
-        InputParam, InputTextContent, Item, OutputItem, ReasoningItem,
-        ResponseStreamEvent, SummaryPart, SummaryTextContent, Tool,
+        InputParam, InputTextContent, Item, OutputItem, ReasoningItem, ResponseStreamEvent,
+        SummaryPart, SummaryTextContent, Tool,
     },
 };
 use futures::StreamExt;
