@@ -20,25 +20,24 @@ const WHEEL_LINES: u16 = 3;
 const SELECT_BG: Color = Color::DarkGray;
 const CLIPBOARD_LIMIT: usize = 32 * 1024;
 
-fn collapsed_preview(output: &str) -> Cow<'_, str> {
+fn collapsed_preview(output: &str) -> String {
     let total = output.lines().count();
     match output.lines().next() {
-        Some(first) if total > 1 => Cow::Owned(format!(
-            "{first}\n… (+{} more lines, click to expand)",
-            total - 1
-        )),
-        _ => Cow::Borrowed(output),
+        Some(first) if total > 1 => {
+            format!("{first}\n… (+{} more lines, click to expand)", total - 1)
+        }
+        _ => output.to_string(),
     }
 }
 
-fn source_text(msg: &Message) -> &str {
+fn source_text(msg: &Message) -> Cow<'_, str> {
     match msg {
-        Message::Chat(m) => &m.text,
-        Message::Thinking(t) => &t.text,
-        Message::ToolCall(call) => &call.arguments,
-        Message::ToolOutput(out) => &out.output,
-        Message::Notice(text) => text,
-        Message::Error(text) => text,
+        Message::Chat(m) => Cow::Borrowed(&m.text),
+        Message::Thinking(t) => Cow::Borrowed(&t.text),
+        Message::ToolCall(call) => Cow::Borrowed(&call.arguments),
+        Message::ToolOutput(out) => out.text(),
+        Message::Notice(text) => Cow::Borrowed(text),
+        Message::Error(text) => Cow::Borrowed(text),
     }
 }
 
@@ -50,7 +49,7 @@ fn message_lines(msg: &Message, expanded: bool, from: usize, dimmed: bool) -> Ve
         if expanded {
             Cow::Borrowed(text)
         } else {
-            collapsed_preview(text)
+            Cow::Owned(collapsed_preview(text))
         }
     };
     let (label, label_style, body_style, body) = match msg {
@@ -83,7 +82,20 @@ fn message_lines(msg: &Message, expanded: bool, from: usize, dimmed: bool) -> Ve
             plain,
             Cow::Owned(format!("{} {}", call.name, call.arguments)),
         ),
-        Message::ToolOutput(out) => ("tool result: ", tool, plain, collapsible(&out.output)),
+        Message::ToolOutput(out) => {
+            let text = out.text().into_owned();
+            let body_style = if out.output.is_err() {
+                plain.fg(Color::Red)
+            } else {
+                plain
+            };
+            let body = if expanded {
+                Cow::Owned(text)
+            } else {
+                Cow::Owned(collapsed_preview(&text))
+            };
+            ("tool result: ", tool, body_style, body)
+        }
         Message::Notice(text) => ("notice: ", dim, dim, Cow::Borrowed(text.as_str())),
     };
     let (label_style, body_style) = if dimmed {
@@ -389,7 +401,7 @@ impl ConversationView {
             self.follow = true;
         }
         self.width = width;
-        let tail = messages.last().map_or("", source_text);
+        let tail = messages.last().map(source_text).unwrap_or_default();
         if stable && tail.starts_with(&self.tail_text) {
             if let Some(msg) = messages.last()
                 && tail.len() > self.tail_text.len()

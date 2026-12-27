@@ -1,9 +1,22 @@
+use std::borrow::Cow;
+
 pub use async_openai::types::responses::{FunctionToolCall as ToolCall, Role};
+
+use crate::tool::ToolError;
 
 pub struct ToolOutput {
     pub call_id: String,
     pub name: String,
-    pub output: String,
+    pub output: Result<String, ToolError>,
+}
+
+impl ToolOutput {
+    pub fn text(&self) -> Cow<'_, str> {
+        match &self.output {
+            Ok(text) => Cow::Borrowed(text),
+            Err(e) => Cow::Owned(format!("error: {e}")),
+        }
+    }
 }
 
 pub struct Thinking {
@@ -108,7 +121,7 @@ impl Chat {
         self.push(Message::Notice(text));
     }
 
-    pub fn record_tool_call(&mut self, call: ToolCall, output: String) {
+    pub fn record_tool_call(&mut self, call: ToolCall, output: Result<String, ToolError>) {
         let output = ToolOutput {
             call_id: call.call_id.clone(),
             name: call.name.clone(),

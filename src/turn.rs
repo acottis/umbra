@@ -4,12 +4,12 @@ use tokio::task::JoinHandle;
 
 use crate::chat::{Chat, ToolCall};
 use crate::client::{Effort, LlmClient, StreamEvent};
-use crate::tool::ToolRegistry;
+use crate::tool::{ToolError, ToolRegistry};
 
 pub enum TurnEvent {
     Stream(StreamEvent),
     StreamEnded(Result<(), String>),
-    ToolResults(Vec<(ToolCall, String)>),
+    ToolResults(Vec<(ToolCall, Result<String, ToolError>)>),
     SupportedEfforts(Vec<Effort>),
 }
 
@@ -57,7 +57,7 @@ impl Turn {
         self.awaiting_approval = false;
         chat.end_turn();
         for call in std::mem::take(&mut self.pending) {
-            let output = format!("error: user declined the tool call '{}'", call.name);
+            let output = Err(ToolError::Declined(call.name.clone()));
             chat.record_tool_call(call, output);
         }
         self.start(chat, llm, tools);

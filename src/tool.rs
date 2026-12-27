@@ -1,3 +1,4 @@
+use std::fmt;
 use std::future::Future;
 use std::io;
 use std::path::Path;
@@ -10,7 +11,25 @@ use tokio::io::AsyncReadExt;
 
 const MAX_FILE_BYTES: usize = 1024 * 1024;
 
-pub type ToolFuture = Pin<Box<dyn Future<Output = String> + Send + 'static>>;
+pub type ToolFuture = Pin<Box<dyn Future<Output = Result<String, ToolError>> + Send + 'static>>;
+
+pub enum ToolError {
+    InvalidArguments(serde_json::Error),
+    UnknownTool(String),
+    Declined(String),
+    Failed(String),
+}
+
+impl fmt::Display for ToolError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::InvalidArguments(e) => write!(f, "invalid arguments: {e}"),
+            Self::UnknownTool(name) => write!(f, "unknown tool '{name}'"),
+            Self::Declined(name) => write!(f, "user declined the tool call '{name}'"),
+            Self::Failed(e) => write!(f, "{e}"),
+        }
+    }
+}
 
 pub trait Tool: Send + Sync + 'static {
     type Input: DeserializeOwned + Send;
@@ -45,20 +64,19 @@ fn from_tool<T: Tool>(tool: T) -> ToolSpec {
             let input: T::Input = match serde_json::from_str(arguments) {
                 Ok(input) => input,
                 Err(e) => {
-                    return Box::pin(std::future::ready(format!("error: invalid arguments: {e}")));
+                    return Box::pin(std::future::ready(Err(ToolError::InvalidArguments(e))));
                 }
             };
             let tool = Arc::clone(&tool);
             Box::pin(async move {
                 let output = match tool.call(input).await {
                     Ok(output) => output,
-                    Err(e) => return format!("error: {e}"),
+                    Err(e) => return Err(ToolError::Failed(e)),
                 };
-                let Ok(Value::String(text)) = serde_json::to_value(&output) else {
-                    return serde_json::to_string(&output)
-                        .unwrap_or_else(|e| format!("error: {e}"));
-                };
-                text
+                if let Ok(Value::String(text)) = serde_json::to_value(&output) {
+                    return Ok(text);
+                }
+                serde_json::to_string(&output).map_err(|e| ToolError::Failed(e.to_string()))
             })
         }),
     }
@@ -258,7 +276,9 @@ impl ToolRegistry {
     pub fn start(&self, name: &str, arguments: &str) -> ToolFuture {
         match self.tools.iter().find(|tool| tool.name == name) {
             Some(tool) => (tool.run)(arguments),
-            None => Box::pin(std::future::ready(format!("error: unknown tool '{name}'"))),
+            None => Box::pin(std::future::ready(Err(ToolError::UnknownTool(
+                name.to_string(),
+            )))),
         }
     }
 }

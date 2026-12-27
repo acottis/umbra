@@ -267,7 +267,7 @@ fn build_input(messages: &[Message]) -> InputParam {
             Message::ToolOutput(out) => {
                 InputItem::Item(Item::FunctionCallOutput(FunctionCallOutputItemParam {
                     call_id: Some(out.call_id.clone()),
-                    output: FunctionCallOutput::Text(out.output.clone()),
+                    output: FunctionCallOutput::Text(out.text().into_owned()),
                     id: None,
                     status: None,
                     name: Some(out.name.clone()),
