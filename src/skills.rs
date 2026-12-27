@@ -2,7 +2,6 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
 
 use serde::Deserialize;
 
@@ -77,6 +76,16 @@ impl SkillRegistry {
         &self.diagnostics
     }
 
+    pub fn activate(&self, name: &str, activated: &mut BTreeSet<String>) -> Result<String, String> {
+        let skill = self.get(name)?;
+        if !activated.insert(name.to_string()) {
+            return Err(format!(
+                "skill '{name}' is already active in this conversation"
+            ));
+        }
+        Ok(activation_content(skill))
+    }
+
     fn get(&self, name: &str) -> Result<&Skill, String> {
         let Some(skill) = self.skills.get(name) else {
             return Err(if self.skills.is_empty() {
@@ -90,66 +99,28 @@ impl SkillRegistry {
     }
 }
 
-pub struct Skills {
-    registry: Arc<SkillRegistry>,
-    activated: BTreeSet<String>,
-}
-
-impl Skills {
-    pub fn new(registry: Arc<SkillRegistry>) -> Self {
-        Self {
-            registry,
-            activated: BTreeSet::new(),
-        }
-    }
-
-    pub fn names(&self) -> Vec<&str> {
-        self.registry.names()
-    }
-
-    pub fn has_skills(&self) -> bool {
-        self.registry.has_skills()
-    }
-
-    pub fn listing(&self) -> String {
-        self.registry.listing()
-    }
-
-    pub fn empty_listing(&self) -> String {
-        self.registry.empty_listing()
-    }
-
-    pub fn diagnostics(&self) -> &[String] {
-        self.registry.diagnostics()
-    }
-
-    pub fn reset_activations(&mut self) {
-        self.activated.clear();
-    }
-
-    pub fn activate(&mut self, name: &str) -> Result<String, String> {
-        let skill = self.registry.get(name)?;
-        if !self.activated.insert(name.to_string()) {
-            return Err(format!(
-                "skill '{name}' is already active in this conversation"
-            ));
-        }
-        Ok(activation_content(skill))
-    }
-}
-
 fn skills_roots() -> Vec<PathBuf> {
-    let bases = [
-        std::env::current_dir().ok(),
-        std::env::var_os("HOME").map(PathBuf::from),
-    ];
+    let bases = [std::env::current_dir().ok(), home_dir()];
     let mut roots = Vec::new();
     for base in bases.into_iter().flatten() {
         for client in CLIENT_DIRS {
-            roots.push(base.join(client).join("skills"));
+            let root = base.join(client).join("skills");
+            if !roots.contains(&root) {
+                roots.push(root);
+            }
         }
     }
     roots
+}
+
+#[cfg(windows)]
+fn home_dir() -> Option<PathBuf> {
+    std::env::var_os("USERPROFILE").map(PathBuf::from)
+}
+
+#[cfg(not(windows))]
+fn home_dir() -> Option<PathBuf> {
+    std::env::var_os("HOME").map(PathBuf::from)
 }
 
 /// Lists directory entries in a stable order: read_dir order is arbitrary,

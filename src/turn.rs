@@ -4,8 +4,7 @@ use tokio::task::JoinHandle;
 
 use crate::chat::{Chat, ToolCall};
 use crate::client::{Effort, LlmClient, StreamEvent};
-use crate::skills::Skills;
-use crate::tool::{ToolRegistry, ToolRun};
+use crate::tool::ToolRegistry;
 
 pub enum TurnEvent {
     Stream(StreamEvent),
@@ -88,7 +87,6 @@ impl Turn {
         chat: &mut Chat,
         llm: &mut LlmClient,
         tools: &ToolRegistry,
-        skills: &mut Skills,
     ) {
         if epoch != self.epoch && !matches!(event, TurnEvent::SupportedEfforts(_)) {
             return;
@@ -99,7 +97,7 @@ impl Turn {
                 chat.append_thinking(&item_id, &text)
             }
             TurnEvent::Stream(StreamEvent::ToolCall(call)) => self.pending.push(call),
-            TurnEvent::StreamEnded(Ok(())) => self.finish(chat, tools, skills),
+            TurnEvent::StreamEnded(Ok(())) => self.finish(chat, tools),
             TurnEvent::StreamEnded(Err(message)) => {
                 self.pending.clear();
                 chat.set_error(&message);
@@ -117,15 +115,15 @@ impl Turn {
         }
     }
 
-    fn finish(&mut self, chat: &mut Chat, tools: &ToolRegistry, skills: &mut Skills) {
+    fn finish(&mut self, chat: &mut Chat, tools: &ToolRegistry) {
         if self.pending.is_empty() {
             chat.end_turn();
             return;
         }
-        let runs: Vec<(ToolCall, ToolRun)> = std::mem::take(&mut self.pending)
+        let runs: Vec<(ToolCall, _)> = std::mem::take(&mut self.pending)
             .into_iter()
             .map(|call| {
-                let run = tools.start(&call.name, &call.arguments, skills);
+                let run = tools.start(&call.name, &call.arguments);
                 (call, run)
             })
             .collect();

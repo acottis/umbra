@@ -1,93 +1,98 @@
 use std::fs::{self, File};
+use std::future::Future;
 use std::io::{self, Read};
 use std::path::Path;
+use std::pin::Pin;
+use std::sync::Arc;
 
-use futures::FutureExt;
-use futures::future::{self, BoxFuture};
-use serde::Deserialize;
+use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use serde_json::{Value, json};
-
-use crate::skills::Skills;
 
 const MAX_FILE_BYTES: usize = 1024 * 1024;
 
-pub type ToolRun = BoxFuture<'static, String>;
+pub type ToolFuture = Pin<Box<dyn Future<Output = String> + Send + 'static>>;
+
+pub trait Tool: Send + Sync + 'static {
+    type Input: DeserializeOwned + Send;
+    type Output: Serialize + Send;
+
+    const NAME: &'static str;
+    const DESCRIPTION: Option<&'static str>;
+
+    fn parameters() -> Value;
+
+    fn call(&self, input: Self::Input)
+    -> impl Future<Output = Result<Self::Output, String>> + Send;
+}
 
 pub struct ToolSpec {
     pub name: &'static str,
     pub description: Option<&'static str>,
     pub parameters: Value,
-    start: fn(&str, &mut Skills) -> serde_json::Result<ToolRun>,
+    run: Box<dyn Fn(&str) -> ToolFuture + Send + Sync>,
 }
 
-#[derive(Deserialize)]
-struct LoadSkillArgs {
-    name: String,
-}
-
-#[derive(Deserialize)]
-struct OpenFileArgs {
-    path: String,
-}
-
-#[derive(Deserialize)]
-struct WriteFileArgs {
-    path: String,
-    content: String,
-}
-
-#[derive(Deserialize)]
-struct EditFileArgs {
-    path: String,
-    old_string: String,
-    new_string: String,
-}
-
-fn blocking(work: impl FnOnce() -> String + Send + 'static) -> ToolRun {
-    async move {
-        tokio::task::spawn_blocking(work)
-            .await
-            .unwrap_or_else(|e| format!("error: {e}"))
+fn from_tool<T: Tool>(tool: T) -> ToolSpec {
+    let tool = Arc::new(tool);
+    ToolSpec {
+        name: T::NAME,
+        description: T::DESCRIPTION,
+        parameters: T::parameters(),
+        run: Box::new(move |arguments: &str| {
+            let input: T::Input = match serde_json::from_str(arguments) {
+                Ok(input) => input,
+                Err(e) => {
+                    return Box::pin(std::future::ready(format!("error: invalid arguments: {e}")));
+                }
+            };
+            let tool = Arc::clone(&tool);
+            Box::pin(async move {
+                match tool.call(input).await {
+                    Ok(output) => output_to_string(output),
+                    Err(e) => format!("error: {e}"),
+                }
+            })
+        }),
     }
-    .boxed()
+}
+
+fn output_to_string(output: impl Serialize) -> String {
+    match serde_json::to_value(output) {
+        Ok(Value::String(text)) => text,
+        Ok(value) => serde_json::to_string(&value).unwrap_or_default(),
+        Err(e) => format!("error: {e}"),
+    }
+}
+
+fn blocking(
+    work: impl FnOnce() -> Result<String, String> + Send + 'static,
+) -> Pin<Box<dyn Future<Output = Result<String, String>> + Send + 'static>> {
+    Box::pin(async move {
+        match tokio::task::spawn_blocking(work).await {
+            Ok(result) => result,
+            Err(e) => Err(format!("error: {e}")),
+        }
+    })
 }
 
 fn invalid_input(message: impl Into<String>) -> io::Error {
     io::Error::new(io::ErrorKind::InvalidInput, message.into())
 }
 
-fn load_skill(arguments: &str, skills: &mut Skills) -> serde_json::Result<ToolRun> {
-    let args: LoadSkillArgs = serde_json::from_str(arguments)?;
-    let output = skills
-        .activate(&args.name)
-        .unwrap_or_else(|e| format!("error: {e}"));
-    Ok(future::ready(output).boxed())
-}
-
-fn open_file(arguments: &str, _: &mut Skills) -> serde_json::Result<ToolRun> {
-    let args: OpenFileArgs = serde_json::from_str(arguments)?;
-    Ok(blocking(move || {
-        read_capped(&args.path)
-            .unwrap_or_else(|e| format!("error: could not read '{}': {e}", args.path))
-    }))
-}
-
-fn write_file(arguments: &str, _: &mut Skills) -> serde_json::Result<ToolRun> {
-    let args: WriteFileArgs = serde_json::from_str(arguments)?;
-    Ok(blocking(move || {
-        write_creating_parents(&args.path, &args.content)
-            .map(|()| format!("wrote {} bytes to '{}'", args.content.len(), args.path))
-            .unwrap_or_else(|e| format!("error: could not write '{}': {e}", args.path))
-    }))
-}
-
-fn edit_file(arguments: &str, _: &mut Skills) -> serde_json::Result<ToolRun> {
-    let args: EditFileArgs = serde_json::from_str(arguments)?;
-    Ok(blocking(move || {
-        replace_unique(&args.path, &args.old_string, &args.new_string)
-            .map(|()| format!("edited '{}'", args.path))
-            .unwrap_or_else(|e| format!("error: could not edit '{}': {e}", args.path))
-    }))
+fn string_parameters(fields: &[(&str, &str)]) -> Value {
+    let properties: serde_json::Map<String, Value> = fields
+        .iter()
+        .map(|(name, description)| {
+            let schema = json!({ "type": "string", "description": description });
+            (name.to_string(), schema)
+        })
+        .collect();
+    let required: Vec<&str> = fields.iter().map(|(name, _)| *name).collect();
+    json!({
+        "type": "object",
+        "properties": properties,
+        "required": required,
+    })
 }
 
 fn write_creating_parents(path: &str, content: &str) -> io::Result<()> {
@@ -135,81 +140,127 @@ fn read_capped(path: &str) -> io::Result<String> {
     Ok(text)
 }
 
-fn string_parameters(fields: &[(&str, &str)]) -> Value {
-    let properties: serde_json::Map<String, Value> = fields
-        .iter()
-        .map(|(name, description)| {
-            let schema = json!({ "type": "string", "description": description });
-            (name.to_string(), schema)
+#[derive(Deserialize)]
+struct OpenFileInput {
+    path: String,
+}
+
+struct OpenFile;
+
+impl Tool for OpenFile {
+    type Input = OpenFileInput;
+    type Output = String;
+
+    const NAME: &'static str = "open_file";
+    const DESCRIPTION: Option<&'static str> =
+        Some("Open a file when given a full path and return its contents.");
+
+    fn parameters() -> Value {
+        string_parameters(&[("path", "Full path of the file to open.")])
+    }
+
+    async fn call(&self, input: Self::Input) -> Result<Self::Output, String> {
+        blocking(move || {
+            read_capped(&input.path).map_err(|e| format!("could not read '{}': {e}", input.path))
         })
-        .collect();
-    let required: Vec<&str> = fields.iter().map(|(name, _)| *name).collect();
-    json!({
-        "type": "object",
-        "properties": properties,
-        "required": required,
-    })
+        .await
+    }
+}
+
+#[derive(Deserialize)]
+struct WriteFileInput {
+    path: String,
+    content: String,
+}
+
+#[allow(dead_code)]
+struct WriteFile;
+
+#[allow(dead_code)]
+impl Tool for WriteFile {
+    type Input = WriteFileInput;
+    type Output = String;
+
+    const NAME: &'static str = "write_file";
+    const DESCRIPTION: Option<&'static str> = Some(
+        "Create a file, or replace the whole contents of an existing one. Missing parent directories are created.",
+    );
+
+    fn parameters() -> Value {
+        string_parameters(&[
+            ("path", "Full path of the file to write."),
+            ("content", "Complete new contents of the file."),
+        ])
+    }
+
+    async fn call(&self, input: Self::Input) -> Result<Self::Output, String> {
+        blocking(move || {
+            write_creating_parents(&input.path, &input.content)
+                .map(|()| format!("wrote {} bytes to '{}'", input.content.len(), input.path))
+                .map_err(|e| format!("could not write '{}': {e}", input.path))
+        })
+        .await
+    }
+}
+
+#[derive(Deserialize)]
+struct EditFileInput {
+    path: String,
+    old_string: String,
+    new_string: String,
+}
+
+struct EditFile;
+
+impl Tool for EditFile {
+    type Input = EditFileInput;
+    type Output = String;
+
+    const NAME: &'static str = "edit_file";
+    const DESCRIPTION: Option<&'static str> = Some(
+        "Replace one exact occurrence of old_string with new_string in an existing file. Fails unless old_string matches exactly once.",
+    );
+
+    fn parameters() -> Value {
+        string_parameters(&[
+            ("path", "Full path of the file to edit."),
+            (
+                "old_string",
+                "Exact text to replace, with enough context to be unique.",
+            ),
+            ("new_string", "Text to put in its place."),
+        ])
+    }
+
+    async fn call(&self, input: Self::Input) -> Result<Self::Output, String> {
+        blocking(move || {
+            replace_unique(&input.path, &input.old_string, &input.new_string)
+                .map(|()| format!("edited '{}'", input.path))
+                .map_err(|e| format!("could not edit '{}': {e}", input.path))
+        })
+        .await
+    }
 }
 
 pub struct ToolRegistry {
-    specs: Vec<ToolSpec>,
+    tools: Vec<ToolSpec>,
 }
 
 impl ToolRegistry {
     pub fn new() -> Self {
-        let load_skill = ToolSpec {
-            name: "load_skill",
-            description: None,
-            parameters: string_parameters(&[("name", "Name of the skill to load.")]),
-            start: load_skill,
-        };
-        let open_file = ToolSpec {
-            name: "open_file",
-            description: Some("Open a file when given a full path and return its contents."),
-            parameters: string_parameters(&[("path", "Full path of the file to open.")]),
-            start: open_file,
-        };
-        let _write_file = ToolSpec {
-            name: "write_file",
-            description: Some(
-                "Create a file, or replace the whole contents of an existing one. Missing parent directories are created.",
-            ),
-            parameters: string_parameters(&[
-                ("path", "Full path of the file to write."),
-                ("content", "Complete new contents of the file."),
-            ]),
-            start: write_file,
-        };
-        let edit_file = ToolSpec {
-            name: "edit_file",
-            description: Some(
-                "Replace one exact occurrence of old_string with new_string in an existing file. Fails unless old_string matches exactly once.",
-            ),
-            parameters: string_parameters(&[
-                ("path", "Full path of the file to edit."),
-                (
-                    "old_string",
-                    "Exact text to replace, with enough context to be unique.",
-                ),
-                ("new_string", "Text to put in its place."),
-            ]),
-            start: edit_file,
-        };
         Self {
-            specs: vec![load_skill, open_file, edit_file],
+            tools: vec![from_tool(OpenFile), from_tool(EditFile)],
         }
     }
 
     pub fn specs(&self) -> &[ToolSpec] {
-        &self.specs
+        &self.tools
     }
 
-    pub fn start(&self, name: &str, arguments: &str, skills: &mut Skills) -> ToolRun {
-        let started = match self.specs.iter().find(|spec| spec.name == name) {
-            Some(spec) => (spec.start)(arguments, skills)
-                .map_err(|e| format!("error: invalid arguments: {e}")),
-            None => Err(format!("error: unknown tool '{name}'")),
-        };
-        started.unwrap_or_else(|error| future::ready(error).boxed())
+    pub fn start(&self, name: &str, arguments: &str) -> ToolFuture {
+        match self.tools.iter().find(|tool| tool.name == name) {
+            Some(tool) => (tool.run)(arguments),
+            None => Box::pin(std::future::ready(format!("error: unknown tool '{name}'"))),
+        }
     }
 }

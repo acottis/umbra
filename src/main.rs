@@ -8,6 +8,7 @@ mod tool;
 mod turn;
 mod ui;
 
+use std::collections::BTreeSet;
 use std::io;
 use std::sync::Arc;
 
@@ -26,7 +27,7 @@ use crossterm::execute;
 use futures::StreamExt;
 use input::InputEditor;
 use ratatui::{DefaultTerminal, Frame};
-use skills::{SkillRegistry, Skills};
+use skills::SkillRegistry;
 use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender, unbounded_channel};
 use tool::ToolRegistry;
 use turn::{TaggedEvent, Turn};
@@ -65,11 +66,13 @@ struct Tab {
     view: ConversationView,
     completer: Completer,
     turn: Turn,
+    tools: ToolRegistry,
     pending_images: Vec<Image>,
     rewind: Option<usize>,
     live_draft: Option<(String, Vec<Image>)>,
     undone: Option<(usize, Vec<Message>)>,
-    skills: Skills,
+    skills: Arc<SkillRegistry>,
+    active_skills: BTreeSet<String>,
 }
 
 impl Tab {
@@ -82,11 +85,13 @@ impl Tab {
             view: ConversationView::default(),
             completer: Completer::default(),
             turn: Turn::new(id, tx),
+            tools: ToolRegistry::new(),
             pending_images: Vec::new(),
             rewind: None,
             live_draft: None,
             undone: None,
-            skills: Skills::new(registry),
+            skills: Arc::clone(&registry),
+            active_skills: BTreeSet::new(),
         }
     }
 
@@ -112,10 +117,10 @@ impl Tab {
         self.live_draft = None;
         self.undone = None;
         self.view = ConversationView::default();
-        self.skills.reset_activations();
+        self.active_skills.clear();
     }
 
-    fn submit(&mut self, llm: &LlmClient, tools: &ToolRegistry) -> Option<Command> {
+    fn submit(&mut self, llm: &LlmClient) -> Option<Command> {
         let text = self.input.text().trim().to_string();
         let command = command::parse(&text);
         if (text.is_empty() && self.pending_images.is_empty())
@@ -135,7 +140,7 @@ impl Tab {
                 .iter()
                 .any(|m| matches!(m, Message::Chat(m) if m.role == Role::Developer))
             {
-                self.skills.reset_activations();
+                self.active_skills.clear();
             }
             self.undone = Some((idx, self.chat.drain_from(idx)));
             self.live_draft = None;
@@ -143,7 +148,7 @@ impl Tab {
         }
         let images = std::mem::take(&mut self.pending_images);
         self.chat.push_user(text, images);
-        self.turn.start(&mut self.chat, llm, tools);
+        self.turn.start(&mut self.chat, llm, &self.tools);
         None
     }
 
@@ -225,7 +230,6 @@ struct App {
     tx: UnboundedSender<TaggedEvent>,
     rx: UnboundedReceiver<TaggedEvent>,
     llm: LlmClient,
-    tools: ToolRegistry,
     quit_pending: bool,
     running: bool,
 }
@@ -242,7 +246,6 @@ impl App {
             tx,
             rx,
             llm: LlmClient::from_env(),
-            tools: ToolRegistry::new(),
             quit_pending: false,
             running: true,
         }
@@ -343,7 +346,7 @@ impl App {
             }
             KeyCode::Enter if alt || ctrl || shift => self.active_tab().input.insert_char('\n'),
             KeyCode::Enter => {
-                if let Some(command) = self.tabs[self.active].submit(&self.llm, &self.tools) {
+                if let Some(command) = self.tabs[self.active].submit(&self.llm) {
                     self.run_command(command);
                 }
             }
@@ -411,7 +414,7 @@ impl App {
             }
             Command::ActivateSkill(Some(name)) => {
                 let tab = self.active_tab();
-                match tab.skills.activate(&name) {
+                match tab.skills.activate(&name, &mut tab.active_skills) {
                     Ok(content) => tab.chat.push_developer(content),
                     Err(e) => tab.chat.notice(e.to_string()),
                 }
@@ -449,8 +452,7 @@ impl App {
                 true
             }
             Some(Ok(Event::Paste(text))) => {
-                let tab = self.active_tab();
-                tab.input.insert_str(&text);
+                self.active_tab().input.insert_str(&text);
                 true
             }
             Some(Ok(Event::Mouse(mouse))) => {
@@ -467,11 +469,11 @@ impl App {
     }
 
     fn on_turn_event(&mut self, tagged: TaggedEvent) {
-        let (tabs, llm, tools) = (&mut self.tabs, &mut self.llm, &self.tools);
+        let (tabs, llm) = (&mut self.tabs, &mut self.llm);
         let Some(tab) = tabs.iter_mut().find(|tab| tab.id == tagged.id) else {
             return;
         };
-        tab.turn.on_event(tagged, &mut tab.chat, llm, tools, &mut tab.skills);
+        tab.turn.on_event(tagged, &mut tab.chat, llm, &tab.tools);
     }
 
     async fn run(&mut self, terminal: &mut DefaultTerminal) -> io::Result<()> {
