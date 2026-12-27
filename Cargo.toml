@@ -13,7 +13,7 @@ ratatui = { version = "0.30.0", features = ["unstable-rendered-line-info" ] }
 reqwest = { version = "0.13", default-features = false, features = ["json"] }
 serde = { version = "1.0.230", features = ["derive"] }
 serde_json = "1"
-tokio = { version = "1", default-features = false, features = ["rt", "sync", "macros"] }
+tokio = { version = "1", default-features = false, features = ["rt", "sync", "macros", "fs", "io-util"] }
 unicode-width = "0.2"
 arboard = { version = "3.7", default-features = false, features = ["image-data", "wayland-data-control"] }
 png = { version = "0.18", default-features = false }

@@ -1,12 +1,12 @@
-use std::fs::{self, File};
 use std::future::Future;
-use std::io::{self, Read};
+use std::io;
 use std::path::Path;
 use std::pin::Pin;
 use std::sync::Arc;
 
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use serde_json::{Value, json};
+use tokio::io::AsyncReadExt;
 
 const MAX_FILE_BYTES: usize = 1024 * 1024;
 
@@ -18,6 +18,7 @@ pub trait Tool: Send + Sync + 'static {
 
     const NAME: &'static str;
     const DESCRIPTION: Option<&'static str>;
+    const REQUIRES_APPROVAL: bool;
 
     fn parameters() -> Value;
 
@@ -28,6 +29,7 @@ pub trait Tool: Send + Sync + 'static {
 pub struct ToolSpec {
     pub name: &'static str,
     pub description: Option<&'static str>,
+    pub requires_approval: bool,
     pub parameters: Value,
     run: Box<dyn Fn(&str) -> ToolFuture + Send + Sync>,
 }
@@ -37,6 +39,7 @@ fn from_tool<T: Tool>(tool: T) -> ToolSpec {
     ToolSpec {
         name: T::NAME,
         description: T::DESCRIPTION,
+        requires_approval: T::REQUIRES_APPROVAL,
         parameters: T::parameters(),
         run: Box::new(move |arguments: &str| {
             let input: T::Input = match serde_json::from_str(arguments) {
@@ -47,32 +50,18 @@ fn from_tool<T: Tool>(tool: T) -> ToolSpec {
             };
             let tool = Arc::clone(&tool);
             Box::pin(async move {
-                match tool.call(input).await {
-                    Ok(output) => output_to_string(output),
-                    Err(e) => format!("error: {e}"),
-                }
+                let output = match tool.call(input).await {
+                    Ok(output) => output,
+                    Err(e) => return format!("error: {e}"),
+                };
+                let Ok(Value::String(text)) = serde_json::to_value(&output) else {
+                    return serde_json::to_string(&output)
+                        .unwrap_or_else(|e| format!("error: {e}"));
+                };
+                text
             })
         }),
     }
-}
-
-fn output_to_string(output: impl Serialize) -> String {
-    match serde_json::to_value(output) {
-        Ok(Value::String(text)) => text,
-        Ok(value) => serde_json::to_string(&value).unwrap_or_else(|e| format!("error: {e}")),
-        Err(e) => format!("error: {e}"),
-    }
-}
-
-fn blocking(
-    work: impl FnOnce() -> Result<String, String> + Send + 'static,
-) -> Pin<Box<dyn Future<Output = Result<String, String>> + Send + 'static>> {
-    Box::pin(async move {
-        match tokio::task::spawn_blocking(work).await {
-            Ok(result) => result,
-            Err(e) => Err(format!("error: {e}")),
-        }
-    })
 }
 
 fn invalid_input(message: impl Into<String>) -> io::Error {
@@ -95,35 +84,37 @@ fn string_parameters(fields: &[(&str, &str)]) -> Value {
     })
 }
 
-fn write_creating_parents(path: &str, content: &str) -> io::Result<()> {
+async fn write_creating_parents(path: &str, content: &str) -> io::Result<()> {
     if let Some(parent) = Path::new(path).parent() {
-        fs::create_dir_all(parent)?;
+        tokio::fs::create_dir_all(parent).await?;
     }
-    fs::write(path, content)
+    tokio::fs::write(path, content).await
 }
 
-fn replace_unique(path: &str, old: &str, new: &str) -> io::Result<()> {
+async fn replace_unique(path: &str, old: &str, new: &str) -> io::Result<()> {
     if old.is_empty() {
         return Err(invalid_input("old_string is empty"));
     }
-    let text = fs::read_to_string(path)?;
+    let text = tokio::fs::read_to_string(path).await?;
     match text.matches(old).count() {
         0 => Err(invalid_input("old_string not found")),
-        1 => fs::write(path, text.replacen(old, new, 1)),
+        1 => tokio::fs::write(path, text.replacen(old, new, 1)).await,
         n => Err(invalid_input(format!(
             "old_string matches {n} times; include more surrounding text so it matches once"
         ))),
     }
 }
 
-fn read_capped(path: &str) -> io::Result<String> {
-    if !fs::metadata(path)?.is_file() {
+async fn read_capped(path: &str) -> io::Result<String> {
+    if !tokio::fs::metadata(path).await?.is_file() {
         return Err(invalid_input("not a file"));
     }
     let mut bytes = Vec::new();
-    File::open(path)?
+    tokio::fs::File::open(path)
+        .await?
         .take(MAX_FILE_BYTES as u64 + 1)
-        .read_to_end(&mut bytes)?;
+        .read_to_end(&mut bytes)
+        .await?;
     let truncated = bytes.len() > MAX_FILE_BYTES;
     bytes.truncate(MAX_FILE_BYTES);
     if let Err(e) = std::str::from_utf8(&bytes)
@@ -154,16 +145,16 @@ impl Tool for OpenFile {
     const NAME: &'static str = "open_file";
     const DESCRIPTION: Option<&'static str> =
         Some("Open a file when given a full path and return its contents.");
+    const REQUIRES_APPROVAL: bool = false;
 
     fn parameters() -> Value {
         string_parameters(&[("path", "Full path of the file to open.")])
     }
 
     async fn call(&self, input: Self::Input) -> Result<Self::Output, String> {
-        blocking(move || {
-            read_capped(&input.path).map_err(|e| format!("could not read '{}': {e}", input.path))
-        })
-        .await
+        read_capped(&input.path)
+            .await
+            .map_err(|e| format!("could not read '{}': {e}", input.path))
     }
 }
 
@@ -173,10 +164,8 @@ struct WriteFileInput {
     content: String,
 }
 
-#[allow(dead_code)]
 struct WriteFile;
 
-#[allow(dead_code)]
 impl Tool for WriteFile {
     type Input = WriteFileInput;
     type Output = String;
@@ -185,6 +174,7 @@ impl Tool for WriteFile {
     const DESCRIPTION: Option<&'static str> = Some(
         "Create a file, or replace the whole contents of an existing one. Missing parent directories are created.",
     );
+    const REQUIRES_APPROVAL: bool = true;
 
     fn parameters() -> Value {
         string_parameters(&[
@@ -194,12 +184,10 @@ impl Tool for WriteFile {
     }
 
     async fn call(&self, input: Self::Input) -> Result<Self::Output, String> {
-        blocking(move || {
-            write_creating_parents(&input.path, &input.content)
-                .map(|()| format!("wrote {} bytes to '{}'", input.content.len(), input.path))
-                .map_err(|e| format!("could not write '{}': {e}", input.path))
-        })
-        .await
+        write_creating_parents(&input.path, &input.content)
+            .await
+            .map(|()| format!("wrote {} bytes to '{}'", input.content.len(), input.path))
+            .map_err(|e| format!("could not write '{}': {e}", input.path))
     }
 }
 
@@ -220,6 +208,7 @@ impl Tool for EditFile {
     const DESCRIPTION: Option<&'static str> = Some(
         "Replace one exact occurrence of old_string with new_string in an existing file. Fails unless old_string matches exactly once.",
     );
+    const REQUIRES_APPROVAL: bool = true;
 
     fn parameters() -> Value {
         string_parameters(&[
@@ -233,12 +222,10 @@ impl Tool for EditFile {
     }
 
     async fn call(&self, input: Self::Input) -> Result<Self::Output, String> {
-        blocking(move || {
-            replace_unique(&input.path, &input.old_string, &input.new_string)
-                .map(|()| format!("edited '{}'", input.path))
-                .map_err(|e| format!("could not edit '{}': {e}", input.path))
-        })
-        .await
+        replace_unique(&input.path, &input.old_string, &input.new_string)
+            .await
+            .map(|()| format!("edited '{}'", input.path))
+            .map_err(|e| format!("could not edit '{}': {e}", input.path))
     }
 }
 
@@ -249,12 +236,23 @@ pub struct ToolRegistry {
 impl ToolRegistry {
     pub fn new() -> Self {
         Self {
-            tools: vec![from_tool(OpenFile), from_tool(EditFile)],
+            tools: vec![
+                from_tool(OpenFile),
+                from_tool(EditFile),
+                from_tool(WriteFile),
+            ],
         }
     }
 
     pub fn specs(&self) -> &[ToolSpec] {
         &self.tools
+    }
+
+    pub fn requires_approval(&self, name: &str) -> bool {
+        self.tools
+            .iter()
+            .find(|tool| tool.name == name)
+            .is_some_and(|tool| tool.requires_approval)
     }
 
     pub fn start(&self, name: &str, arguments: &str) -> ToolFuture {

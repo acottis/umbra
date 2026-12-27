@@ -309,6 +309,21 @@ impl App {
             self.quit_pending = false;
             return;
         }
+        if !self.tabs[self.active].turn.approval_pending().is_empty()
+            && !(key.code == KeyCode::Char('c') && ctrl)
+        {
+            let llm = &self.llm;
+            let tools = &self.tools;
+            let tab = &mut self.tabs[self.active];
+            match key.code {
+                KeyCode::Char('y' | 'Y') => tab.turn.approve(tools),
+                KeyCode::Char('n' | 'N') | KeyCode::Esc => {
+                    tab.turn.deny(&mut tab.chat, llm, tools);
+                }
+                _ => {}
+            }
+            return;
+        }
         {
             let tab = self.active_tab();
             if tab.view.on_selection_key(key, tab.chat.is_streaming()) {

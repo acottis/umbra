@@ -1,8 +1,10 @@
+mod approval;
 mod conversation;
 mod input;
 mod popup;
 mod tabs;
 
+pub use approval::ApprovalBar;
 pub use conversation::{Conversation, ConversationView};
 pub use input::{InputBox, InputBoxState};
 pub use popup::Popup;
@@ -31,7 +33,15 @@ pub fn draw(frame: &mut Frame, tab: &mut Tab, tabs: &TabsBar, quit_pending: bool
     };
     let inner = frame.area();
     let terminal_height = inner.height.max(3);
-    let input_height = input.height(inner.width.saturating_sub(2) as usize, terminal_height);
+    let awaiting = !tab.turn.approval_pending().is_empty();
+    let input_height = if awaiting {
+        ApprovalBar {
+            calls: tab.turn.approval_pending(),
+        }
+        .height(terminal_height)
+    } else {
+        input.height(inner.width.saturating_sub(2) as usize, terminal_height)
+    };
     let [tab_area, conv_area, input_area] = Layout::vertical([
         Constraint::Length(1),
         Constraint::Min(1),
@@ -40,13 +50,23 @@ pub fn draw(frame: &mut Frame, tab: &mut Tab, tabs: &TabsBar, quit_pending: bool
     .areas(inner);
     frame.render_widget(tabs, tab_area);
     frame.render_stateful_widget(&conversation, conv_area, &mut tab.view);
-    if let Some((items, selected)) = tab.completer.current() {
-        let popup = Popup { items, selected };
-        frame.render_widget(&popup, conv_area);
-    }
-    frame.render_stateful_widget(&input, input_area, &mut tab.input_state);
-    if let Some(position) = tab.input_state.cursor {
-        frame.set_cursor_position(position);
+    if awaiting {
+        tab.input_state.cursor = None;
+        frame.render_widget(
+            &ApprovalBar {
+                calls: tab.turn.approval_pending(),
+            },
+            input_area,
+        );
+    } else {
+        if let Some((items, selected)) = tab.completer.current() {
+            let popup = Popup { items, selected };
+            frame.render_widget(&popup, conv_area);
+        }
+        frame.render_stateful_widget(&input, input_area, &mut tab.input_state);
+        if let Some(position) = tab.input_state.cursor {
+            frame.set_cursor_position(position);
+        }
     }
 }
 

@@ -21,6 +21,7 @@ pub struct TaggedEvent {
 
 pub struct Turn {
     pending: Vec<ToolCall>,
+    awaiting_approval: bool,
     handle: Option<JoinHandle<()>>,
     epoch: u64,
     id: u64,
@@ -31,11 +32,35 @@ impl Turn {
     pub fn new(id: u64, tx: UnboundedSender<TaggedEvent>) -> Self {
         Self {
             pending: Vec::new(),
+            awaiting_approval: false,
             handle: None,
             epoch: 0,
             id,
             tx,
         }
+    }
+
+    pub fn approval_pending(&self) -> &[ToolCall] {
+        if self.awaiting_approval {
+            &self.pending
+        } else {
+            &[]
+        }
+    }
+
+    pub fn approve(&mut self, tools: &ToolRegistry) {
+        self.awaiting_approval = false;
+        self.run_pending(tools);
+    }
+
+    pub fn deny(&mut self, chat: &mut Chat, llm: &LlmClient, tools: &ToolRegistry) {
+        self.awaiting_approval = false;
+        chat.end_turn();
+        for call in std::mem::take(&mut self.pending) {
+            let output = format!("error: user declined the tool call '{}'", call.name);
+            chat.record_tool_call(call, output);
+        }
+        self.start(chat, llm, tools);
     }
 
     pub fn load_supported_efforts(&self, llm: &LlmClient) {
@@ -74,6 +99,7 @@ impl Turn {
 
     pub fn cancel(&mut self, chat: &mut Chat) {
         self.pending.clear();
+        self.awaiting_approval = false;
         self.epoch += 1;
         if let Some(handle) = self.handle.take() {
             handle.abort();
@@ -120,6 +146,18 @@ impl Turn {
             chat.end_turn();
             return;
         }
+        if self
+            .pending
+            .iter()
+            .any(|call| tools.requires_approval(&call.name))
+        {
+            self.awaiting_approval = true;
+            return;
+        }
+        self.run_pending(tools);
+    }
+
+    fn run_pending(&mut self, tools: &ToolRegistry) {
         let runs: Vec<(ToolCall, _)> = std::mem::take(&mut self.pending)
             .into_iter()
             .map(|call| {
