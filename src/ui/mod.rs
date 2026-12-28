@@ -45,10 +45,11 @@ pub fn draw(
     };
     let inner = frame.area();
     let terminal_height = inner.height.max(3);
-    let awaiting = !tab.turn.approval_pending().is_empty();
+    let awaiting = tab.turn.awaiting_approval();
     let input_height = if awaiting {
         ApprovalBar {
             calls: tab.turn.approval_pending(),
+            selected: tab.turn.approval_selected(),
         }
         .height(terminal_height)
     } else {
@@ -67,6 +68,7 @@ pub fn draw(
         frame.render_widget(
             &ApprovalBar {
                 calls: tab.turn.approval_pending(),
+                selected: tab.turn.approval_selected(),
             },
             input_area,
         );

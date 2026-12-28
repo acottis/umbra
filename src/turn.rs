@@ -4,7 +4,7 @@ use tokio::task::JoinHandle;
 
 use crate::chat::{Chat, ToolCall};
 use crate::client::{Effort, LlmClient, StreamEvent};
-use tools::{ToolError, ToolRegistry, ToolResult};
+use tools::{ToolError, ToolFuture, ToolRegistry, ToolResult};
 
 pub enum TurnEvent {
     Stream(StreamEvent),
@@ -20,9 +20,30 @@ pub struct TaggedEvent {
     pub event: TurnEvent,
 }
 
+struct DecidedToolCall {
+    call: ToolCall,
+    approved: bool,
+}
+
+impl DecidedToolCall {
+    fn new(call: ToolCall, approved: bool) -> Self {
+        Self { call, approved }
+    }
+
+    fn approved(call: ToolCall) -> Self {
+        Self::new(call, true)
+    }
+
+    fn declined(call: ToolCall) -> Self {
+        Self::new(call, false)
+    }
+}
+
 pub struct Turn {
     pending: Vec<ToolCall>,
-    awaiting_approval: bool,
+    decided: Vec<DecidedToolCall>,
+    selected: usize,
+    collected: Vec<ToolCall>,
     handle: Option<JoinHandle<()>>,
     epoch: u64,
     id: u64,
@@ -34,7 +55,9 @@ impl Turn {
     pub fn new(id: u64, tx: UnboundedSender<TaggedEvent>) -> Self {
         Self {
             pending: Vec::new(),
-            awaiting_approval: false,
+            decided: Vec::new(),
+            selected: 0,
+            collected: Vec::new(),
             handle: None,
             epoch: 0,
             id,
@@ -51,27 +74,58 @@ impl Turn {
         self.context_used = None;
     }
 
+    pub fn awaiting_approval(&self) -> bool {
+        !self.pending.is_empty()
+    }
+
     pub fn approval_pending(&self) -> &[ToolCall] {
-        if self.awaiting_approval {
-            &self.pending
-        } else {
-            &[]
+        &self.pending
+    }
+
+    pub fn approval_selected(&self) -> usize {
+        self.selected.min(self.pending.len().saturating_sub(1))
+    }
+
+    pub fn select_up(&mut self) {
+        if self.awaiting_approval() {
+            self.selected = self.selected.saturating_sub(1);
         }
     }
 
-    pub fn approve(&mut self, tools: &ToolRegistry) {
-        self.awaiting_approval = false;
-        self.run_pending(tools);
+    pub fn select_down(&mut self) {
+        if self.awaiting_approval() {
+            self.selected = (self.selected + 1).min(self.pending.len().saturating_sub(1));
+        }
     }
 
-    pub fn deny(&mut self, chat: &mut Chat, llm: &LlmClient, tools: &ToolRegistry) {
-        self.awaiting_approval = false;
-        chat.end_turn();
-        for call in std::mem::take(&mut self.pending) {
-            let output = Err(ToolError::Declined(call.name.clone()));
-            chat.record_tool_call(call, output);
+    pub fn decide(&mut self, approved: bool, tools: &ToolRegistry) {
+        if !self.awaiting_approval() {
+            return;
         }
-        self.start(chat, llm, tools);
+        let call = self.pending.remove(self.selected);
+        self.decided.push(DecidedToolCall::new(call, approved));
+        self.selected = self.selected.min(self.pending.len().saturating_sub(1));
+        if self.pending.is_empty() {
+            self.run_decided(tools);
+        }
+    }
+
+    pub fn approve_all(&mut self, tools: &ToolRegistry) {
+        if !self.awaiting_approval() {
+            return;
+        }
+        self.decided
+            .extend(self.pending.drain(..).map(DecidedToolCall::approved));
+        self.run_decided(tools);
+    }
+
+    pub fn deny_all(&mut self, tools: &ToolRegistry) {
+        if !self.awaiting_approval() {
+            return;
+        }
+        self.decided
+            .extend(self.pending.drain(..).map(DecidedToolCall::declined));
+        self.run_decided(tools);
     }
 
     pub fn load_model_info(&self, llm: &LlmClient) {
@@ -118,7 +172,9 @@ impl Turn {
 
     pub fn cancel(&mut self, chat: &mut Chat) {
         self.pending.clear();
-        self.awaiting_approval = false;
+        self.decided.clear();
+        self.selected = 0;
+        self.collected.clear();
         self.context_used = None;
         self.epoch += 1;
         if let Some(handle) = self.handle.take() {
@@ -148,10 +204,13 @@ impl Turn {
             TurnEvent::Stream(StreamEvent::ReasoningDelta { item_id, text }) => {
                 chat.append_thinking(&item_id, &text)
             }
-            TurnEvent::Stream(StreamEvent::ToolCall(call)) => self.pending.push(call),
+            TurnEvent::Stream(StreamEvent::ToolCall(call)) => self.collected.push(call),
             TurnEvent::StreamEnded(Ok(())) => self.finish(chat, tools),
             TurnEvent::StreamEnded(Err(message)) => {
                 self.pending.clear();
+                self.decided.clear();
+                self.selected = 0;
+                self.collected.clear();
                 self.context_used = None;
                 chat.set_error(&message);
             }
@@ -170,26 +229,35 @@ impl Turn {
     }
 
     fn finish(&mut self, chat: &mut Chat, tools: &ToolRegistry) {
-        if self.pending.is_empty() {
+        if self.collected.is_empty() {
             chat.end_turn();
             return;
         }
-        if self
-            .pending
-            .iter()
-            .any(|call| tools.requires_approval(&call.name))
-        {
-            self.awaiting_approval = true;
-            return;
+        let (gated, auto): (Vec<_>, Vec<_>) = std::mem::take(&mut self.collected)
+            .into_iter()
+            .partition(|call| tools.requires_approval(&call.name));
+        self.decided = auto
+            .into_iter()
+            .map(DecidedToolCall::approved)
+            .collect();
+        self.pending = gated;
+        self.selected = 0;
+        if self.pending.is_empty() {
+            self.run_decided(tools);
         }
-        self.run_pending(tools);
     }
 
-    fn run_pending(&mut self, tools: &ToolRegistry) {
-        let runs: Vec<(ToolCall, _)> = std::mem::take(&mut self.pending)
+    fn run_decided(&mut self, tools: &ToolRegistry) {
+        let runs: Vec<(ToolCall, _)> = std::mem::take(&mut self.decided)
             .into_iter()
-            .map(|call| {
-                let run = tools.start(&call.name, &call.arguments);
+            .map(|DecidedToolCall { call, approved }| {
+                let run: ToolFuture = if approved {
+                    tools.start(&call.name, &call.arguments)
+                } else {
+                    Box::pin(std::future::ready(Err(ToolError::Declined(
+                        call.name.clone(),
+                    ))))
+                };
                 (call, run)
             })
             .collect();

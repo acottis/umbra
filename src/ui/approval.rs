@@ -3,12 +3,13 @@ use ratatui::{
     buffer::Buffer,
     layout::Rect,
     style::{Color, Style},
-    text::Line,
+    text::{Line, Span},
     widgets::{Block, Paragraph, Widget},
 };
 
 pub struct ApprovalBar<'a> {
     pub calls: &'a [ToolCall],
+    pub selected: usize,
 }
 
 impl ApprovalBar<'_> {
@@ -25,15 +26,29 @@ impl Widget for &ApprovalBar<'_> {
         let lines: Vec<Line> = self
             .calls
             .iter()
-            .map(|call| {
-                Line::styled(
-                    format!("tool: {} {}", call.name, call.arguments),
-                    Style::default().fg(Color::Magenta).bold(),
-                )
+            .enumerate()
+            .map(|(index, call)| {
+                let selected = index == self.selected;
+                Line::from(vec![
+                    Span::styled(
+                        if selected { "> " } else { "  " },
+                        Style::default().fg(Color::Magenta).bold(),
+                    ),
+                    Span::styled(
+                        format!("tool: {} {}", call.name, call.arguments),
+                        if selected {
+                            Style::default().fg(Color::Magenta).bold()
+                        } else {
+                            Style::default().fg(Color::Magenta)
+                        },
+                    ),
+                ])
             })
             .collect();
         Paragraph::new(lines)
-            .block(Block::bordered().title(" approve (y) / deny (n) "))
+            .block(Block::bordered().title(
+                " ↑↓ select · y approve · n deny · a approve all · esc deny all ",
+            ))
             .render(area, buf);
     }
 }

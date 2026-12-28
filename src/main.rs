@@ -326,17 +326,18 @@ impl App {
             self.quit_pending = false;
             return;
         }
-        if !(self.tabs[self.active].turn.approval_pending().is_empty()
-            || key.code == KeyCode::Char('c') && ctrl)
+        if self.tabs[self.active].turn.awaiting_approval()
+            && !(key.code == KeyCode::Char('c') && ctrl)
         {
-            let llm = &self.llm;
             let tools = &self.tools;
             let tab = &mut self.tabs[self.active];
             match key.code {
-                KeyCode::Char('y' | 'Y') => tab.turn.approve(tools),
-                KeyCode::Char('n' | 'N') | KeyCode::Esc => {
-                    tab.turn.deny(&mut tab.chat, llm, tools);
-                }
+                KeyCode::Char('y') => tab.turn.decide(true, tools),
+                KeyCode::Char('n') => tab.turn.decide(false, tools),
+                KeyCode::Char('a') => tab.turn.approve_all(tools),
+                KeyCode::Esc => tab.turn.deny_all(tools),
+                KeyCode::Up => tab.turn.select_up(),
+                KeyCode::Down => tab.turn.select_down(),
                 _ => {}
             }
             return;
