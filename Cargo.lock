@@ -2532,6 +2532,23 @@ dependencies = [
 ]
 
 [[package]]
+name = "tools"
+version = "0.1.0"
+dependencies = [
+ "serde_json",
+ "tools-macros",
+]
+
+[[package]]
+name = "tools-macros"
+version = "0.1.0"
+dependencies = [
+ "proc-macro2",
+ "quote",
+ "syn 2.0.119",
+]
+
+[[package]]
 name = "tower"
 version = "0.5.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2651,17 +2668,8 @@ dependencies = [
  "serde",
  "serde_json",
  "tokio",
- "umbra-macros",
+ "tools",
  "unicode-width",
-]
-
-[[package]]
-name = "umbra-macros"
-version = "0.1.0"
-dependencies = [
- "proc-macro2",
- "quote",
- "syn 2.0.119",
 ]
 
 [[package]]

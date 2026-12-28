@@ -2,7 +2,7 @@ use std::borrow::Cow;
 
 pub use async_openai::types::responses::{FunctionToolCall as ToolCall, Role};
 
-use crate::tool::ToolError;
+use tools::ToolError;
 
 pub struct ToolOutput {
     pub call_id: String,

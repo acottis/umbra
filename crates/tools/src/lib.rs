@@ -1,12 +1,10 @@
-mod file;
-
 use std::fmt;
 use std::future::Future;
 use std::pin::Pin;
 
 use serde_json::Value;
 
-pub use file::{EditFile, OpenFile, WriteFile};
+pub use tools_macros::Tool;
 
 pub type ToolFuture = Pin<Box<dyn Future<Output = Result<String, ToolError>> + Send + 'static>>;
 
@@ -40,7 +38,7 @@ pub struct ToolSpec {
     pub description: Option<&'static str>,
     pub requires_approval: bool,
     pub parameters: Value,
-    run: Box<dyn Fn(&str) -> ToolFuture + Send + Sync>,
+    pub run: Box<dyn Fn(&str) -> ToolFuture + Send + Sync>,
 }
 
 pub struct ToolRegistry {

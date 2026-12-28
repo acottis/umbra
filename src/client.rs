@@ -1,7 +1,7 @@
 use std::time::Duration;
 
 use crate::chat::{ChatMessage, Message, ToolCall};
-use crate::tool::ToolSpec;
+use tools::ToolSpec;
 use async_openai::{
     Client,
     config::OpenAIConfig,

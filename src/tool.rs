@@ -3,7 +3,7 @@ use std::path::Path;
 
 use serde::Deserialize;
 use tokio::io::AsyncReadExt;
-use umbra_macros::Tool as ToolDerive;
+use tools::Tool;
 
 const MAX_FILE_BYTES: usize = 1024 * 1024;
 
@@ -59,7 +59,7 @@ async fn read_capped(path: &str) -> io::Result<String> {
 }
 
 /// Open a file when given a full path and return its contents.
-#[derive(Deserialize, ToolDerive)]
+#[derive(Deserialize, Tool)]
 pub struct OpenFile {
     /// Full path of the file to open.
     path: String,
@@ -74,7 +74,7 @@ impl OpenFile {
 }
 
 /// Create a file, or replace the whole contents of an existing one. Missing parent directories are created.
-#[derive(Deserialize, ToolDerive)]
+#[derive(Deserialize, Tool)]
 #[tool(approval)]
 pub struct WriteFile {
     /// Full path of the file to write.
@@ -93,7 +93,7 @@ impl WriteFile {
 }
 
 /// Replace one exact occurrence of old_string with new_string in an existing file. Fails unless old_string matches exactly once.
-#[derive(Deserialize, ToolDerive)]
+#[derive(Deserialize, Tool)]
 #[tool(approval)]
 pub struct EditFile {
     /// Full path of the file to edit.

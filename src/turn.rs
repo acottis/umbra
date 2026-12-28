@@ -4,7 +4,7 @@ use tokio::task::JoinHandle;
 
 use crate::chat::{Chat, ToolCall};
 use crate::client::{Effort, LlmClient, StreamEvent};
-use crate::tool::{ToolError, ToolRegistry};
+use tools::{ToolError, ToolRegistry};
 
 pub enum TurnEvent {
     Stream(StreamEvent),

@@ -6,10 +6,10 @@ use syn::{
     PathArguments, PathSegment, Token, Type, parse_macro_input, punctuated::Punctuated,
 };
 
-/// Derive macro for umbra tools.
+/// Derive macro for tools.
 ///
 /// `#[derive(Tool)]` on a struct whose fields are the tool's inputs generates
-/// the `crate::tool::Tool` impl: the name (snake_case of the struct name),
+/// the `tools::Tool` impl: the name (snake_case of the struct name),
 /// the description (from the struct doc comment), the approval flag, and the
 /// JSON Schema for the arguments. The spec's `run` parses the JSON arguments
 /// into the struct and delegates to an inherent
@@ -17,10 +17,10 @@ use syn::{
 /// struct must also derive `serde::Deserialize` for argument parsing.
 ///
 /// ```rust,ignore
-/// use umbra_macros::Tool as ToolDerive;
+/// use tools::Tool;
 ///
 /// /// Open a file when given a full path and return its contents.
-/// #[derive(Deserialize, ToolDerive)]
+/// #[derive(Deserialize, Tool)]
 /// struct OpenFile {
 ///     /// Full path of the file to open.
 ///     path: String,
@@ -47,7 +47,7 @@ use syn::{
 ///
 /// ```rust,ignore
 /// /// Create a file, or replace the whole contents of an existing one.
-/// #[derive(Deserialize, ToolDerive)]
+/// #[derive(Deserialize, Tool)]
 /// #[tool(approval)]
 /// struct WriteFile {
 ///     path: String,
@@ -127,9 +127,9 @@ fn impl_tool(input: &DeriveInput) -> Result<TokenStream2, syn::Error> {
     };
     let requires_approval = requires_approval(input)?;
     Ok(quote! {
-        impl crate::tool::Tool for #ident {
-            fn spec() -> crate::tool::ToolSpec {
-                crate::tool::ToolSpec {
+        impl ::tools::Tool for #ident {
+            fn spec() -> ::tools::ToolSpec {
+                ::tools::ToolSpec {
                     name: #name,
                     description: #description,
                     requires_approval: #requires_approval,
@@ -149,7 +149,7 @@ fn impl_tool(input: &DeriveInput) -> Result<TokenStream2, syn::Error> {
                             Ok(input) => input,
                             Err(e) => {
                                 return Box::pin(std::future::ready(Err(
-                                    crate::tool::ToolError::InvalidArguments(e),
+                                    ::tools::ToolError::InvalidArguments(e),
                                 )));
                             }
                         };
@@ -157,7 +157,7 @@ fn impl_tool(input: &DeriveInput) -> Result<TokenStream2, syn::Error> {
                             input
                                 .run()
                                 .await
-                                .map_err(crate::tool::ToolError::Failed)
+                                .map_err(::tools::ToolError::Failed)
                         })
                     }),
                 }
