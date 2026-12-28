@@ -152,6 +152,7 @@ impl Turn {
             TurnEvent::StreamEnded(Ok(())) => self.finish(chat, tools),
             TurnEvent::StreamEnded(Err(message)) => {
                 self.pending.clear();
+                self.context_used = None;
                 chat.set_error(&message);
             }
             TurnEvent::ToolResults(results) => {

@@ -14,7 +14,7 @@ impl Widget for &ContextUsage {
         if area.width < 2 || area.height == 0 {
             return;
         }
-        Paragraph::new(format!(" {} / {} ", self.current, self.max))
+        Paragraph::new(format!(" {} / {} ", tokens(self.current), tokens(self.max)))
             .alignment(Alignment::Right)
             .render(
                 Rect {
@@ -25,5 +25,17 @@ impl Widget for &ContextUsage {
                 },
                 buf,
             );
+    }
+}
+
+fn tokens(n: u32) -> String {
+    if n < 1000 {
+        return n.to_string();
+    }
+    let (whole, tenth) = (n / 1000, (n % 1000) / 100);
+    if tenth == 0 {
+        format!("{whole}k")
+    } else {
+        format!("{whole}.{tenth}k")
     }
 }
