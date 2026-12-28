@@ -4,7 +4,7 @@ mod clipboard;
 mod command;
 mod input;
 mod skills;
-mod tool;
+mod builtins;
 mod turn;
 mod ui;
 
@@ -29,7 +29,7 @@ use input::InputEditor;
 use ratatui::{DefaultTerminal, Frame};
 use skills::SkillRegistry;
 use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender, unbounded_channel};
-use tool::{DeleteFile, EditFile, OpenFile, WriteFile};
+use builtins::{DeleteFile, EditFile, OpenFile, WriteFile};
 use tools::ToolRegistry;
 use turn::{TaggedEvent, Turn};
 use ui::{ConversationView, InputBoxState, TabAction, TabInfo, TabsBar};
