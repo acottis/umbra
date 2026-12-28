@@ -29,7 +29,7 @@ use input::InputEditor;
 use ratatui::{DefaultTerminal, Frame};
 use skills::SkillRegistry;
 use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender, unbounded_channel};
-use tool::{EditFile, OpenFile, WriteFile};
+use tool::{DeleteFile, EditFile, OpenFile, WriteFile};
 use tools::ToolRegistry;
 use turn::{TaggedEvent, Turn};
 use ui::{ConversationView, InputBoxState, TabAction, TabInfo, TabsBar};
@@ -250,6 +250,7 @@ impl App {
                 .add::<OpenFile>()
                 .add::<EditFile>()
                 .add::<WriteFile>()
+                .add::<DeleteFile>()
                 .build(),
             quit_pending: false,
             running: true,

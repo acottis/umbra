@@ -97,6 +97,23 @@ pub struct EditFile {
     new_string: String,
 }
 
+/// Delete a file. Fails if the path is a directory or does not exist.
+#[derive(Deserialize, Tool)]
+#[tool(approval)]
+pub struct DeleteFile {
+    /// Full path of the file to delete.
+    path: String,
+}
+
+impl DeleteFile {
+    async fn run(self) -> Result<String, String> {
+        tokio::fs::remove_file(&self.path)
+            .await
+            .map(|()| format!("deleted '{}'", self.path))
+            .map_err(|e| format!("could not delete '{}': {e}", self.path))
+    }
+}
+
 impl EditFile {
     async fn run(self) -> Result<String, String> {
         if self.old_string.is_empty() {
