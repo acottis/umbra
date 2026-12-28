@@ -29,7 +29,7 @@ use input::InputEditor;
 use ratatui::{DefaultTerminal, Frame};
 use skills::SkillRegistry;
 use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender, unbounded_channel};
-use tool::ToolRegistry;
+use tool::{EditFile, OpenFile, ToolRegistry, WriteFile};
 use turn::{TaggedEvent, Turn};
 use ui::{ConversationView, InputBoxState, TabAction, TabsBar, TabInfo};
 
@@ -245,7 +245,11 @@ impl App {
             tx,
             rx,
             llm: LlmClient::from_env(),
-            tools: ToolRegistry::new(),
+            tools: ToolRegistry::builder()
+                .add::<OpenFile>()
+                .add::<EditFile>()
+                .add::<WriteFile>()
+                .build(),
             quit_pending: false,
             running: true,
         }

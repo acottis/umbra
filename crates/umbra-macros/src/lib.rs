@@ -11,9 +11,10 @@ use syn::{
 /// `#[derive(Tool)]` on a struct whose fields are the tool's inputs generates
 /// the `crate::tool::Tool` impl: the name (snake_case of the struct name),
 /// the description (from the struct doc comment), the approval flag, and the
-/// JSON Schema for the arguments in `parameters()`. `call` delegates to an
-/// inherent `async fn run(self) -> Result<String, String>` you write yourself.
-/// The struct must also derive `serde::Deserialize` for argument parsing.
+/// JSON Schema for the arguments. The spec's `run` parses the JSON arguments
+/// into the struct and delegates to an inherent
+/// `async fn run(self) -> Result<String, String>` you write yourself. The
+/// struct must also derive `serde::Deserialize` for argument parsing.
 ///
 /// ```rust,ignore
 /// use umbra_macros::Tool as ToolDerive;
@@ -54,8 +55,8 @@ use syn::{
 /// }
 /// ```
 ///
-/// Register each derived tool with `from_tool::<Name>()` in
-/// `ToolRegistry::new()`.
+/// Register each derived tool with `.add::<Name>()` on
+/// `ToolRegistry::builder()`.
 #[proc_macro_derive(Tool, attributes(tool))]
 pub fn derive_tool(input: TokenStream) -> TokenStream {
     let input = parse_macro_input!(input as DeriveInput);
@@ -127,27 +128,39 @@ fn impl_tool(input: &DeriveInput) -> Result<TokenStream2, syn::Error> {
     let requires_approval = requires_approval(input)?;
     Ok(quote! {
         impl crate::tool::Tool for #ident {
-            type Input = Self;
-            type Output = String;
-
-            const NAME: &'static str = #name;
-            const DESCRIPTION: Option<&'static str> = #description;
-            const REQUIRES_APPROVAL: bool = #requires_approval;
-
-            fn parameters() -> serde_json::Value {
-                let mut properties = serde_json::Map::new();
-                #(
-                    properties.insert(#names.to_string(), #schemas);
-                )*
-                serde_json::json!({
-                    "type": "object",
-                    "properties": properties,
-                    "required": [#(#required),*],
-                })
-            }
-
-            async fn call(input: Self::Input) -> Result<Self::Output, String> {
-                input.run().await
+            fn spec() -> crate::tool::ToolSpec {
+                crate::tool::ToolSpec {
+                    name: #name,
+                    description: #description,
+                    requires_approval: #requires_approval,
+                    parameters: {
+                        let mut properties = serde_json::Map::new();
+                        #(
+                            properties.insert(#names.to_string(), #schemas);
+                        )*
+                        serde_json::json!({
+                            "type": "object",
+                            "properties": properties,
+                            "required": [#(#required),*],
+                        })
+                    },
+                    run: Box::new(move |arguments: &str| {
+                        let input: #ident = match serde_json::from_str(arguments) {
+                            Ok(input) => input,
+                            Err(e) => {
+                                return Box::pin(std::future::ready(Err(
+                                    crate::tool::ToolError::InvalidArguments(e),
+                                )));
+                            }
+                        };
+                        Box::pin(async move {
+                            input
+                                .run()
+                                .await
+                                .map_err(crate::tool::ToolError::Failed)
+                        })
+                    }),
+                }
             }
         }
     })

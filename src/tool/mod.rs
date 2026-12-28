@@ -4,10 +4,18 @@ use std::fmt;
 use std::future::Future;
 use std::pin::Pin;
 
-use serde::{Serialize, de::DeserializeOwned};
 use serde_json::Value;
 
+pub use file::{EditFile, OpenFile, WriteFile};
+
 pub type ToolFuture = Pin<Box<dyn Future<Output = Result<String, ToolError>> + Send + 'static>>;
+
+/// Implemented by the `Tool` derive. The derive generates `spec()` from the
+/// struct's fields and doc comments; the only part a tool author writes is
+/// `async fn run(self) -> Result<String, String>`.
+pub trait Tool {
+    fn spec() -> ToolSpec;
+}
 
 pub enum ToolError {
     InvalidArguments(serde_json::Error),
@@ -27,19 +35,6 @@ impl fmt::Display for ToolError {
     }
 }
 
-pub trait Tool: Send + Sync + 'static {
-    type Input: DeserializeOwned + Send;
-    type Output: Serialize + Send;
-
-    const NAME: &'static str;
-    const DESCRIPTION: Option<&'static str>;
-    const REQUIRES_APPROVAL: bool;
-
-    fn parameters() -> Value;
-
-    fn call(input: Self::Input) -> impl Future<Output = Result<Self::Output, String>> + Send;
-}
-
 pub struct ToolSpec {
     pub name: &'static str,
     pub description: Option<&'static str>,
@@ -48,46 +43,28 @@ pub struct ToolSpec {
     run: Box<dyn Fn(&str) -> ToolFuture + Send + Sync>,
 }
 
-fn from_tool<T: Tool>() -> ToolSpec {
-    ToolSpec {
-        name: T::NAME,
-        description: T::DESCRIPTION,
-        requires_approval: T::REQUIRES_APPROVAL,
-        parameters: T::parameters(),
-        run: Box::new(move |arguments: &str| {
-            let input: T::Input = match serde_json::from_str(arguments) {
-                Ok(input) => input,
-                Err(e) => {
-                    return Box::pin(std::future::ready(Err(ToolError::InvalidArguments(e))));
-                }
-            };
-            Box::pin(async move {
-                let output = match T::call(input).await {
-                    Ok(output) => output,
-                    Err(e) => return Err(ToolError::Failed(e)),
-                };
-                if let Ok(Value::String(text)) = serde_json::to_value(&output) {
-                    return Ok(text);
-                }
-                serde_json::to_string(&output).map_err(|e| ToolError::Failed(e.to_string()))
-            })
-        }),
-    }
-}
-
 pub struct ToolRegistry {
     tools: Vec<ToolSpec>,
 }
 
+pub struct ToolRegistryBuilder {
+    tools: Vec<ToolSpec>,
+}
+
+impl ToolRegistryBuilder {
+    pub fn add<T: Tool>(mut self) -> Self {
+        self.tools.push(T::spec());
+        self
+    }
+
+    pub fn build(self) -> ToolRegistry {
+        ToolRegistry { tools: self.tools }
+    }
+}
+
 impl ToolRegistry {
-    pub fn new() -> Self {
-        Self {
-            tools: vec![
-                from_tool::<file::OpenFile>(),
-                from_tool::<file::EditFile>(),
-                from_tool::<file::WriteFile>(),
-            ],
-        }
+    pub fn builder() -> ToolRegistryBuilder {
+        ToolRegistryBuilder { tools: Vec::new() }
     }
 
     pub fn specs(&self) -> &[ToolSpec] {
