@@ -204,7 +204,10 @@ impl Turn {
             TurnEvent::Stream(StreamEvent::ReasoningDelta { item_id, text }) => {
                 chat.append_thinking(&item_id, &text)
             }
-            TurnEvent::Stream(StreamEvent::ToolCall(call)) => self.collected.push(call),
+            TurnEvent::Stream(StreamEvent::ToolCall(call)) => {
+                chat.record_invocation(call.clone());
+                self.collected.push(call);
+            }
             TurnEvent::StreamEnded(Ok(())) => self.finish(chat, tools),
             TurnEvent::StreamEnded(Err(message)) => {
                 self.pending.clear();
@@ -218,7 +221,7 @@ impl Turn {
                 if chat.is_streaming() {
                     chat.end_turn();
                     for (call, output) in results {
-                        chat.record_tool_call(call, output);
+                        chat.record_tool_output(call, output);
                     }
                     self.start(chat, llm, tools);
                 }

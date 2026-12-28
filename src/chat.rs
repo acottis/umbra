@@ -122,14 +122,16 @@ impl Chat {
         self.push(Message::Notice(text));
     }
 
-    pub fn record_tool_call(&mut self, call: ToolCall, output: Result<ToolResult, ToolError>) {
-        let output = ToolOutput {
-            call_id: call.call_id.clone(),
-            name: call.name.clone(),
+    pub fn record_invocation(&mut self, call: ToolCall) {
+        self.messages.push(Message::ToolCall(call));
+    }
+
+    pub fn record_tool_output(&mut self, call: ToolCall, output: Result<ToolResult, ToolError>) {
+        self.push(Message::ToolOutput(ToolOutput {
+            call_id: call.call_id,
+            name: call.name,
             output,
-        };
-        self.push(Message::ToolCall(call));
-        self.push(Message::ToolOutput(output));
+        }));
     }
 
     pub fn append_delta(&mut self, text: &str) {

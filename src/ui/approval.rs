@@ -35,7 +35,7 @@ impl ApprovalBar<'_> {
                 Style::default().fg(Color::Magenta).bold(),
             ),
             Span::styled(
-                format!("tool: {} ", call.name),
+                format!("{} ", call.name),
                 if selected {
                     Style::default().fg(Color::Magenta).bold()
                 } else {
