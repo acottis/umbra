@@ -29,21 +29,96 @@ impl ApprovalBar<'_> {
 
     fn line(&self, index: usize, call: &ToolCall) -> Line<'static> {
         let selected = index == self.selected;
-        Line::from(vec![
+        let mut spans = vec![
             Span::styled(
                 if selected { "> " } else { "  " },
                 Style::default().fg(Color::Magenta).bold(),
             ),
             Span::styled(
-                format!("tool: {} {}", call.name, call.arguments),
+                format!("tool: {} ", call.name),
                 if selected {
                     Style::default().fg(Color::Magenta).bold()
                 } else {
                     Style::default().fg(Color::Magenta)
                 },
             ),
-        ])
+        ];
+        spans.extend(json_spans(&call.arguments, selected));
+        Line::from(spans)
     }
+}
+
+fn json_spans(text: &str, selected: bool) -> Vec<Span<'static>> {
+    let mut spans = Vec::new();
+    let mut pos = 0;
+
+    while pos < text.len() {
+        let (end, color) = next_token(text, pos);
+
+        let mut style = Style::default().fg(color);
+
+        if selected {
+            style = style.bold();
+        }
+
+        spans.push(Span::styled(text[pos..end].to_owned(), style));
+
+        pos = end;
+    }
+
+    spans
+}
+
+fn next_token(text: &str, pos: usize) -> (usize, Color) {
+    let bytes = text.as_bytes();
+
+    match bytes[pos] {
+        b'"' => {
+            let mut end = pos + 1;
+
+            while end < bytes.len() {
+                match bytes[end] {
+                    b'\\' => end = (end + 2).min(bytes.len()),
+                    b'"' => {
+                        end += 1;
+                        break;
+                    }
+                    _ => end += 1,
+                }
+            }
+
+            let is_key = text[end..]
+                .trim_start_matches(char::is_whitespace)
+                .starts_with(':');
+
+            (end, if is_key { Color::Cyan } else { Color::Green })
+        }
+        b'-' | b'0'..=b'9' => (
+            scan(bytes, pos, |b| {
+                matches!(b, b'-' | b'+' | b'0'..=b'9' | b'.' | b'e' | b'E')
+            }),
+            Color::Yellow,
+        ),
+        b' ' | b'\t' | b'\n' | b'\r' => (
+            scan(bytes, pos, |b| matches!(b, b' ' | b'\t' | b'\n' | b'\r')),
+            Color::Reset,
+        ),
+        byte if byte.is_ascii_alphabetic() => (
+            scan(bytes, pos, |b| matches!(b, b'a'..=b'z' | b'A'..=b'Z')),
+            Color::Magenta,
+        ),
+        _ => (pos + 1, Color::DarkGray),
+    }
+}
+
+fn scan(bytes: &[u8], pos: usize, matches: fn(u8) -> bool) -> usize {
+    let mut end = pos;
+
+    while end < bytes.len() && matches(bytes[end]) {
+        end += 1;
+    }
+
+    end
 }
 
 impl Widget for &ApprovalBar<'_> {
