@@ -265,9 +265,25 @@ fn build_input(messages: &[Message]) -> InputParam {
             })),
             Message::ToolCall(call) => InputItem::Item(Item::FunctionCall(call.clone())),
             Message::ToolOutput(out) => {
+                let output = match &out.output {
+                    Ok(result) if !result.images.is_empty() => {
+                        let mut parts = vec![InputContent::InputText(InputTextContent {
+                            text: result.text.clone(),
+                            ..Default::default()
+                        })];
+                        parts.extend(result.images.iter().map(|data_url| {
+                            InputContent::InputImage(InputImageContent {
+                                image_url: Some(data_url.clone()),
+                                ..Default::default()
+                            })
+                        }));
+                        FunctionCallOutput::Content(parts)
+                    }
+                    _ => FunctionCallOutput::Text(out.text().into_owned()),
+                };
                 InputItem::Item(Item::FunctionCallOutput(FunctionCallOutputItemParam {
                     call_id: Some(out.call_id.clone()),
-                    output: FunctionCallOutput::Text(out.text().into_owned()),
+                    output,
                     id: None,
                     status: None,
                     name: Some(out.name.clone()),

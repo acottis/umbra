@@ -6,11 +6,27 @@ use serde_json::Value;
 
 pub use tools_macros::Tool;
 
-pub type ToolFuture = Pin<Box<dyn Future<Output = Result<String, ToolError>> + Send + 'static>>;
+pub type ToolFuture = Pin<Box<dyn Future<Output = Result<ToolResult, ToolError>> + Send + 'static>>;
+
+/// What a tool returns: text, plus any images to show the model alongside it,
+/// as base64 data URLs.
+pub struct ToolResult {
+    pub text: String,
+    pub images: Vec<String>,
+}
+
+impl ToolResult {
+    pub fn text(text: String) -> Self {
+        Self {
+            text,
+            images: Vec::new(),
+        }
+    }
+}
 
 /// Implemented by the `Tool` derive. The derive generates `spec()` from the
 /// struct's fields and doc comments; the only part a tool author writes is
-/// `async fn run(self) -> Result<String, String>`.
+/// `async fn run(self) -> Result<ToolResult, String>`.
 pub trait Tool {
     fn spec() -> ToolSpec;
 }

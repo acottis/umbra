@@ -13,11 +13,11 @@ use syn::{
 /// the description (from the struct doc comment), the approval flag, and the
 /// JSON Schema for the arguments. The spec's `run` parses the JSON arguments
 /// into the struct and delegates to an inherent
-/// `async fn run(self) -> Result<String, String>` you write yourself. The
-/// struct must also derive `serde::Deserialize` for argument parsing.
+/// `async fn run(self) -> Result<ToolResult, String>` you write yourself.
+/// The struct must also derive `serde::Deserialize` for argument parsing.
 ///
 /// ```rust,ignore
-/// use tools::Tool;
+/// use tools::{Tool, ToolResult};
 ///
 /// /// Open a file when given a full path and return its contents.
 /// #[derive(Deserialize, Tool)]
@@ -27,8 +27,11 @@ use syn::{
 /// }
 ///
 /// impl OpenFile {
-///     async fn run(self) -> Result<String, String> {
-///         read_capped(&self.path).await.map_err(|e| e.to_string())
+///     async fn run(self) -> Result<ToolResult, String> {
+///         read_capped(&self.path)
+///             .await
+///             .map(ToolResult::text)
+///             .map_err(|e| e.to_string())
 ///     }
 /// }
 /// ```

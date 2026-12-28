@@ -2,18 +2,18 @@ use std::borrow::Cow;
 
 pub use async_openai::types::responses::{FunctionToolCall as ToolCall, Role};
 
-use tools::ToolError;
+use tools::{ToolError, ToolResult};
 
 pub struct ToolOutput {
     pub call_id: String,
     pub name: String,
-    pub output: Result<String, ToolError>,
+    pub output: Result<ToolResult, ToolError>,
 }
 
 impl ToolOutput {
     pub fn text(&self) -> Cow<'_, str> {
         match &self.output {
-            Ok(text) => Cow::Borrowed(text),
+            Ok(result) => Cow::Borrowed(&result.text),
             Err(e) => Cow::Owned(format!("error: {e}")),
         }
     }
@@ -121,7 +121,7 @@ impl Chat {
         self.push(Message::Notice(text));
     }
 
-    pub fn record_tool_call(&mut self, call: ToolCall, output: Result<String, ToolError>) {
+    pub fn record_tool_call(&mut self, call: ToolCall, output: Result<ToolResult, ToolError>) {
         let output = ToolOutput {
             call_id: call.call_id.clone(),
             name: call.name.clone(),

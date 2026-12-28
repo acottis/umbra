@@ -4,12 +4,12 @@ use tokio::task::JoinHandle;
 
 use crate::chat::{Chat, ToolCall};
 use crate::client::{Effort, LlmClient, StreamEvent};
-use tools::{ToolError, ToolRegistry};
+use tools::{ToolError, ToolRegistry, ToolResult};
 
 pub enum TurnEvent {
     Stream(StreamEvent),
     StreamEnded(Result<(), String>),
-    ToolResults(Vec<(ToolCall, Result<String, ToolError>)>),
+    ToolResults(Vec<(ToolCall, Result<ToolResult, ToolError>)>),
     SupportedEfforts(Vec<Effort>),
 }
 

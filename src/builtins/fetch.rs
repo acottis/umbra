@@ -1,6 +1,7 @@
 use std::fmt::Display;
 use std::time::Duration;
 
+use base64::{Engine as _, engine::general_purpose::STANDARD};
 use ego_tree::iter::Edge;
 use readabilityrs::Readability;
 use reqwest::{
@@ -9,39 +10,62 @@ use reqwest::{
 };
 use scraper::{ElementRef, Html, Node};
 use serde::Deserialize;
-use tools::Tool;
+use tools::{Tool, ToolResult};
 
 const TIMEOUT: Duration = Duration::from_secs(30);
 const MAX_BYTES: usize = 10 * 1024 * 1024;
-const MAX_CHARS: usize = 1024 * 1024;
-const MIN_ARTICLE_CHARS: usize = 200;
+const MAX_TEXT_BYTES: usize = 500 * 1024;
 
 /// Fetch a URL with an HTTP GET and return its response body as text.
+/// Images are returned as image data URLs instead.
 ///
 /// - For general knowledge lookups, start at https://en.wikipedia.org/w/api.php.
 /// - For structured facts and identifiers about an entity, start at https://www.wikidata.org/w/api.php.
 /// - For instant answers on a topic, start at https://api.duckduckgo.com/?q=<query>&format=json.
 /// - For web search results as plain HTML, start at https://lite.duckduckgo.com/lite/?q=<query>.
 ///
-/// Fails on non-success status codes and non-text content types.
+/// Fails on non-success status codes and content types that are neither text nor images.
 #[derive(Deserialize, Tool)]
+#[tool(approval)]
 pub struct Fetch {
     /// URL to fetch.
     url: String,
 }
 
 impl Fetch {
-    async fn run(self) -> Result<String, String> {
+    async fn run(self) -> Result<ToolResult, String> {
         let response = self.request().await?;
-        let mime = mime_type(&response);
-        if let Some(mime) = &mime
-            && !is_text(mime)
-        {
-            return Err(format!(
+        match mime_type(&response) {
+            Some(mime) if is_image(&mime) => {
+                let body = self.download(response).await?;
+                Ok(ToolResult {
+                    text: format!("Fetched '{}' as a {mime} image.", self.url),
+                    images: vec![format!("data:{mime};base64,{}", STANDARD.encode(&body))],
+                })
+            }
+            Some(mime) if !is_text(&mime) => Err(format!(
                 "could not fetch '{}': unsupported content type '{mime}'",
                 self.url
-            ));
+            )),
+            mime => {
+                let body = self.download(response).await?;
+                if body.contains(&0) {
+                    return Err(format!("could not fetch '{}': not a text file", self.url));
+                }
+                let text = String::from_utf8_lossy(&body);
+                let text = if mime.as_deref() == Some("text/html")
+                    || text.trim_start().starts_with('<')
+                {
+                    truncate(&extract_html(&self.url, &text).unwrap_or_else(|| strip_html(&text)))
+                } else {
+                    truncate(&text)
+                };
+                Ok(ToolResult::text(text))
+            }
         }
+    }
+
+    async fn download(&self, mut response: Response) -> Result<bytes::Bytes, String> {
         if let Some(length) = content_length(&response)
             && length > MAX_BYTES
         {
@@ -50,17 +74,21 @@ impl Fetch {
                 self.url
             ));
         }
-        let body = response.bytes().await.map_err(|e| self.error(e))?;
-        if body.contains(&0) {
-            return Err(format!("could not fetch '{}': not a text file", self.url));
+        let mut body = bytes::BytesMut::new();
+        while let Some(chunk) = response
+            .chunk()
+            .await
+            .map_err(|e| self.error(e))?
+        {
+            if body.len() + chunk.len() > MAX_BYTES {
+                return Err(format!(
+                    "could not fetch '{}': response too large",
+                    self.url
+                ));
+            }
+            body.extend_from_slice(&chunk);
         }
-        let text = String::from_utf8_lossy(&body).into_owned();
-        let text = if mime.as_deref() == Some("text/html") {
-            extract_html(&self.url, &text).unwrap_or_else(|| strip_html(&text))
-        } else {
-            text
-        };
-        Ok(text.chars().take(MAX_CHARS).collect())
+        Ok(body.freeze())
     }
 
     async fn request(&self) -> Result<Response, String> {
@@ -83,11 +111,24 @@ impl Fetch {
     }
 }
 
+fn is_image(mime: &str) -> bool {
+    mime.starts_with("image/")
+}
+
+fn truncate(text: &str) -> String {
+    if text.len() <= MAX_TEXT_BYTES {
+        text.to_string()
+    } else {
+        let mut end = MAX_TEXT_BYTES;
+        while !text.is_char_boundary(end) {
+            end -= 1;
+        }
+        format!("{}\n[truncated]", &text[..end])
+    }
+}
+
 fn extract_html(url: &str, text: &str) -> Option<String> {
     let article = Readability::new(text, Some(url), None).ok()?.parse()?;
-    if article.length < MIN_ARTICLE_CHARS {
-        return None;
-    }
     article
         .content
         .map(|content| strip_html(&content))
@@ -110,8 +151,8 @@ fn strip_html(html: &str) -> String {
                             .and_then(unwrap_href),
                     ),
                     "br" | "hr" | "p" | "div" | "li" | "ul" | "ol" | "h1" | "h2" | "h3" | "h4"
-                    | "h5" | "h6" | "tr" | "table" | "section" | "article" | "header" | "footer"
-                    | "nav" | "blockquote" | "pre" | "form" => out.push('\n'),
+                    | "h5" | "h6" | "tr" | "table" | "section" | "article" | "header"
+                    | "footer" | "nav" | "blockquote" | "pre" | "form" => out.push('\n'),
                     "td" | "th" => out.push(' '),
                     _ => {}
                 },

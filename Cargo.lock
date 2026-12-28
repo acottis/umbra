@@ -3330,6 +3330,7 @@ dependencies = [
  "arboard",
  "async-openai",
  "base64 0.22.1",
+ "bytes",
  "crossterm",
  "ego-tree",
  "futures",
