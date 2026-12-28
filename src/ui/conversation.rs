@@ -83,7 +83,7 @@ fn message_lines(msg: &Message, expanded: bool, from: usize, dimmed: bool) -> Ve
             Cow::Owned(format!("{} {}", call.name, call.arguments)),
         ),
         Message::ToolOutput(out) => {
-            let text = out.text().into_owned();
+            let text = out.text().into_owned().replace('\t', "    ");
             let body_style = if out.output.is_err() {
                 plain.fg(Color::Red)
             } else {
@@ -222,7 +222,7 @@ impl ConversationView {
             }
             let visible = (rows - skip).min((area.height - y) as usize) as u16;
             Paragraph::new(line.clone())
-                .wrap(Wrap { trim: true })
+                .wrap(Wrap { trim: false })
                 .scroll((skip as u16, 0))
                 .render(
                     Rect {
@@ -460,7 +460,7 @@ impl ConversationView {
                 .into_iter()
                 .map(|line| {
                     let rows = Paragraph::new(line.clone())
-                        .wrap(Wrap { trim: true })
+                        .wrap(Wrap { trim: false })
                         .line_count(self.width.max(1));
                     (line, rows)
                 })
@@ -471,7 +471,7 @@ impl ConversationView {
                 Style::default().fg(Color::DarkGray),
             );
             let rows = Paragraph::new(divider.clone())
-                .wrap(Wrap { trim: true })
+                .wrap(Wrap { trim: false })
                 .line_count(self.width.max(1));
             lines.insert(0, (divider, rows));
         }
