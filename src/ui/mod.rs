@@ -51,7 +51,7 @@ pub fn draw(
             calls: tab.turn.approval_pending(),
             selected: tab.turn.approval_selected(),
         }
-        .height(terminal_height)
+        .height(inner.width.saturating_sub(2), terminal_height)
     } else {
         input.height(inner.width.saturating_sub(2) as usize, terminal_height)
     };
