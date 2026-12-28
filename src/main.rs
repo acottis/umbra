@@ -1,10 +1,10 @@
+mod builtins;
 mod chat;
 mod client;
 mod clipboard;
 mod command;
 mod input;
 mod skills;
-mod builtins;
 mod turn;
 mod ui;
 
@@ -12,6 +12,7 @@ use std::collections::BTreeSet;
 use std::io;
 use std::sync::Arc;
 
+use builtins::{DeleteFile, EditFile, Fetch, OpenFile, WriteFile};
 use chat::{Chat, Image, Message, Role};
 use client::{EffortError, LlmClient};
 use command::{ArgSource, Command, Completer};
@@ -29,7 +30,6 @@ use input::InputEditor;
 use ratatui::{DefaultTerminal, Frame};
 use skills::SkillRegistry;
 use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender, unbounded_channel};
-use builtins::{DeleteFile, EditFile, OpenFile, WriteFile};
 use tools::ToolRegistry;
 use turn::{TaggedEvent, Turn};
 use ui::{ConversationView, InputBoxState, TabAction, TabInfo, TabsBar};
@@ -251,6 +251,7 @@ impl App {
                 .add::<EditFile>()
                 .add::<WriteFile>()
                 .add::<DeleteFile>()
+                .add::<Fetch>()
                 .build(),
             quit_pending: false,
             running: true,

@@ -92,7 +92,14 @@ fn message_lines(msg: &Message, expanded: bool, from: usize, dimmed: bool) -> Ve
             let body = if expanded {
                 Cow::Owned(text)
             } else {
-                Cow::Owned(collapsed_preview(&text))
+                let preview = collapsed_preview(&text);
+                if preview.chars().count() > 200 {
+                    let mut preview: String = preview.chars().take(200).collect();
+                    preview.push_str("… (click to expand)");
+                    Cow::Owned(preview)
+                } else {
+                    Cow::Owned(preview)
+                }
             };
             ("tool result: ", tool, body_style, body)
         }
