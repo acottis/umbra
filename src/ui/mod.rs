@@ -1,10 +1,12 @@
 mod approval;
+mod context;
 mod conversation;
 mod input;
 mod popup;
 mod tabs;
 
 pub use approval::ApprovalBar;
+pub use context::ContextUsage;
 pub use conversation::{Conversation, ConversationView};
 pub use input::{InputBox, InputBoxState};
 pub use popup::Popup;
@@ -18,7 +20,17 @@ use ratatui::{
     text::{Line, Span},
 };
 
-pub fn draw(frame: &mut Frame, tab: &mut Tab, tabs: &TabsBar, quit_pending: bool) {
+pub fn draw(
+    frame: &mut Frame,
+    tab: &mut Tab,
+    tabs: &TabsBar,
+    quit_pending: bool,
+    context_window: Option<u32>,
+) {
+    let context = match (tab.turn.context_used(), context_window) {
+        (Some(current), Some(max)) => Some((current, max)),
+        _ => None,
+    };
     let conversation = Conversation {
         messages: tab.chat.messages(),
         rewind: tab.rewind,
@@ -67,6 +79,9 @@ pub fn draw(frame: &mut Frame, tab: &mut Tab, tabs: &TabsBar, quit_pending: bool
         if let Some(position) = tab.input_state.cursor {
             frame.set_cursor_position(position);
         }
+    }
+    if let Some((current, max)) = context {
+        frame.render_widget(&ContextUsage { current, max }, input_area);
     }
 }
 

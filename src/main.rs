@@ -142,6 +142,7 @@ impl Tab {
                 self.active_skills.clear();
             }
             self.undone = Some((idx, self.chat.drain_from(idx)));
+            self.turn.clear_context_used();
             self.live_draft = None;
             self.view = ConversationView::default();
         }
@@ -283,7 +284,13 @@ impl App {
             tabs: &tabs,
             active,
         };
-        ui::draw(frame, &mut self.tabs[active], &tabs, self.quit_pending);
+        ui::draw(
+            frame,
+            &mut self.tabs[active],
+            &tabs,
+            self.quit_pending,
+            self.llm.context_window(),
+        );
     }
 
     fn new_tab(&mut self) {
@@ -502,7 +509,7 @@ impl App {
 
     async fn run(&mut self, terminal: &mut DefaultTerminal) -> io::Result<()> {
         if let Some(tab) = self.tabs.first_mut() {
-            tab.turn.load_supported_efforts(&self.llm);
+            tab.turn.load_model_info(&self.llm);
         }
         let mut term_events = EventStream::new();
         let mut dirty = true;

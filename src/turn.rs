@@ -11,6 +11,7 @@ pub enum TurnEvent {
     StreamEnded(Result<(), String>),
     ToolResults(Vec<(ToolCall, Result<ToolResult, ToolError>)>),
     SupportedEfforts(Vec<Effort>),
+    ContextWindow(u32),
 }
 
 pub struct TaggedEvent {
@@ -26,6 +27,7 @@ pub struct Turn {
     epoch: u64,
     id: u64,
     tx: UnboundedSender<TaggedEvent>,
+    context_used: Option<u32>,
 }
 
 impl Turn {
@@ -37,7 +39,16 @@ impl Turn {
             epoch: 0,
             id,
             tx,
+            context_used: None,
         }
+    }
+
+    pub fn context_used(&self) -> Option<u32> {
+        self.context_used
+    }
+
+    pub fn clear_context_used(&mut self) {
+        self.context_used = None;
     }
 
     pub fn approval_pending(&self) -> &[ToolCall] {
@@ -63,15 +74,23 @@ impl Turn {
         self.start(chat, llm, tools);
     }
 
-    pub fn load_supported_efforts(&self, llm: &LlmClient) {
-        let fetch = llm.fetch_supported_efforts();
+    pub fn load_model_info(&self, llm: &LlmClient) {
+        let fetch = llm.fetch_model_info();
         let (tx, id, epoch) = (self.tx.clone(), self.id, self.epoch);
         tokio::spawn(async move {
-            if let Some(efforts) = fetch.await {
+            let (efforts, context_window) = fetch.await;
+            if let Some(efforts) = efforts {
                 let _ = tx.send(TaggedEvent {
                     id,
                     epoch,
                     event: TurnEvent::SupportedEfforts(efforts),
+                });
+            }
+            if let Some(window) = context_window {
+                let _ = tx.send(TaggedEvent {
+                    id,
+                    epoch,
+                    event: TurnEvent::ContextWindow(window),
                 });
             }
         });
@@ -100,6 +119,7 @@ impl Turn {
     pub fn cancel(&mut self, chat: &mut Chat) {
         self.pending.clear();
         self.awaiting_approval = false;
+        self.context_used = None;
         self.epoch += 1;
         if let Some(handle) = self.handle.take() {
             handle.abort();
@@ -114,10 +134,16 @@ impl Turn {
         llm: &mut LlmClient,
         tools: &ToolRegistry,
     ) {
-        if epoch != self.epoch && !matches!(event, TurnEvent::SupportedEfforts(_)) {
+        if epoch != self.epoch
+            && !matches!(
+                event,
+                TurnEvent::SupportedEfforts(_) | TurnEvent::ContextWindow(_)
+            )
+        {
             return;
         }
         match event {
+            TurnEvent::Stream(StreamEvent::Usage(tokens)) => self.context_used = Some(tokens),
             TurnEvent::Stream(StreamEvent::Delta(text)) => chat.append_delta(&text),
             TurnEvent::Stream(StreamEvent::ReasoningDelta { item_id, text }) => {
                 chat.append_thinking(&item_id, &text)
@@ -138,6 +164,7 @@ impl Turn {
                 }
             }
             TurnEvent::SupportedEfforts(efforts) => llm.set_supported(efforts),
+            TurnEvent::ContextWindow(window) => llm.set_context_window(window),
         }
     }
 

@@ -56,6 +56,7 @@ pub struct LlmClient {
     model: String,
     effort: Effort,
     supported: Option<Vec<Effort>>,
+    context_window: Option<u32>,
 }
 
 impl LlmClient {
@@ -80,6 +81,7 @@ impl LlmClient {
             model: var("ANTHROPIC_MODEL", "qwen4-nvfp4"),
             effort: Effort::Max,
             supported: None,
+            context_window: None,
         }
     }
 
@@ -119,15 +121,23 @@ impl LlmClient {
         self.supported = Some(efforts);
     }
 
-    pub fn fetch_supported_efforts(
+    pub fn context_window(&self) -> Option<u32> {
+        self.context_window
+    }
+
+    pub fn set_context_window(&mut self, window: u32) {
+        self.context_window = Some(window);
+    }
+
+    pub fn fetch_model_info(
         &self,
-    ) -> impl Future<Output = Option<Vec<Effort>>> + Send + use<> {
+    ) -> impl Future<Output = (Option<Vec<Effort>>, Option<u32>)> + Send + use<> {
         let request = self
             .http
             .get(format!("{}/models", self.base_url))
             .bearer_auth(&self.api_key)
             .timeout(Duration::from_secs(5));
-        fetch_efforts(request, self.model.clone())
+        fetch_model_info(request, self.model.clone())
     }
 
     pub fn stream<F>(
@@ -149,16 +159,35 @@ impl LlmClient {
     }
 }
 
-async fn fetch_efforts(request: reqwest::RequestBuilder, model: String) -> Option<Vec<Effort>> {
-    let body = request.send().await.ok()?.json::<Value>().await.ok()?;
-    let entry = body["data"].as_array()?.iter().find(|m| m["id"] == model)?;
-    let listed = entry["reasoning"]["supported_efforts"].as_array()?;
-    let efforts: Vec<Effort> = EFFORT_LEVELS
-        .iter()
-        .filter(|(name, _)| listed.iter().any(|v| v == name))
-        .map(|(_, effort)| effort.clone())
-        .collect();
-    (!efforts.is_empty()).then_some(efforts)
+async fn fetch_model_info(
+    request: reqwest::RequestBuilder,
+    model: String,
+) -> (Option<Vec<Effort>>, Option<u32>) {
+    let Ok(body) = request.send().await else {
+        return (None, None);
+    };
+    let Ok(body) = body.json::<Value>().await else {
+        return (None, None);
+    };
+    let Some(entry) = body["data"]
+        .as_array()
+        .and_then(|data| data.iter().find(|m| m["id"] == model))
+    else {
+        return (None, None);
+    };
+    let context_window = entry["context_length"]
+        .as_u64()
+        .or_else(|| entry["meta"]["n_ctx"].as_u64())
+        .and_then(|n| u32::try_from(n).ok());
+    let efforts = entry["reasoning"]["supported_efforts"].as_array().and_then(|listed| {
+        let efforts: Vec<Effort> = EFFORT_LEVELS
+            .iter()
+            .filter(|(name, _)| listed.iter().any(|v| v == name))
+            .map(|(_, effort)| effort.clone())
+            .collect();
+        (!efforts.is_empty()).then_some(efforts)
+    });
+    (efforts, context_window)
 }
 
 async fn run_stream<F>(
@@ -195,6 +224,11 @@ where
                     emit(StreamEvent::ToolCall(call));
                 }
             }
+            ResponseStreamEvent::ResponseCompleted(done) => {
+                if let Some(usage) = done.response.usage {
+                    emit(StreamEvent::Usage(usage.input_tokens));
+                }
+            }
             ResponseStreamEvent::ResponseFailed(failed) => {
                 return Err(failed.response.error.map_or_else(
                     || "model error".to_string(),
@@ -211,6 +245,7 @@ pub enum StreamEvent {
     Delta(String),
     ReasoningDelta { item_id: String, text: String },
     ToolCall(ToolCall),
+    Usage(u32),
 }
 
 fn provider_tool(spec: &ToolSpec) -> Tool {
