@@ -1,75 +1,61 @@
-use std::io;
 use std::path::Path;
 
 use serde::Deserialize;
-use tokio::io::AsyncReadExt;
+use tokio::io::{AsyncBufReadExt, BufReader};
 use tools::Tool;
 
-const MAX_FILE_BYTES: usize = 1024 * 1024;
-
-fn invalid_input(message: impl Into<String>) -> io::Error {
-    io::Error::new(io::ErrorKind::InvalidInput, message.into())
-}
-
-async fn write_creating_parents(path: &str, content: &str) -> io::Result<()> {
-    if let Some(parent) = Path::new(path).parent() {
-        tokio::fs::create_dir_all(parent).await?;
-    }
-    tokio::fs::write(path, content).await
-}
-
-async fn replace_unique(path: &str, old: &str, new: &str) -> io::Result<()> {
-    if old.is_empty() {
-        return Err(invalid_input("old_string is empty"));
-    }
-    let text = tokio::fs::read_to_string(path).await?;
-    match text.matches(old).count() {
-        0 => Err(invalid_input("old_string not found")),
-        1 => tokio::fs::write(path, text.replacen(old, new, 1)).await,
-        n => Err(invalid_input(format!(
-            "old_string matches {n} times; include more surrounding text so it matches once"
-        ))),
-    }
-}
-
-async fn read_capped(path: &str) -> io::Result<String> {
-    if !tokio::fs::metadata(path).await?.is_file() {
-        return Err(invalid_input("not a file"));
-    }
-    let mut bytes = Vec::new();
-    tokio::fs::File::open(path)
-        .await?
-        .take(MAX_FILE_BYTES as u64 + 1)
-        .read_to_end(&mut bytes)
-        .await?;
-    let truncated = bytes.len() > MAX_FILE_BYTES;
-    bytes.truncate(MAX_FILE_BYTES);
-    if let Err(e) = std::str::from_utf8(&bytes)
-        && truncated
-        && e.error_len().is_none()
-    {
-        bytes.truncate(e.valid_up_to());
-    }
-    let mut text =
-        String::from_utf8(bytes).map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))?;
-    if truncated {
-        text.push_str(&format!("\n… (truncated at {MAX_FILE_BYTES} bytes)"));
-    }
-    Ok(text)
-}
-
-/// Open a file when given a full path and return its contents.
+/// Open a file when given a full path and return a window of its lines. Lines longer than 2000 characters are truncated.
 #[derive(Deserialize, Tool)]
 pub struct OpenFile {
     /// Full path of the file to open.
     path: String,
+    /// 1-based number of the first line to return. Defaults to 1.
+    offset: Option<usize>,
+    /// Maximum number of lines to return. Defaults to 2000.
+    limit: Option<usize>,
 }
 
 impl OpenFile {
     async fn run(self) -> Result<String, String> {
-        read_capped(&self.path)
+        let file = tokio::fs::File::open(&self.path)
             .await
-            .map_err(|e| format!("could not read '{}': {e}", self.path))
+            .map_err(|e| format!("could not read '{}': {e}", self.path))?;
+        let mut reader = BufReader::new(file);
+        let mut line = String::new();
+        let mut seen = 0;
+        let mut out = Vec::new();
+        let mut total = 0;
+        loop {
+            line.clear();
+            match reader.read_line(&mut line).await {
+                Ok(0) => break,
+                Ok(_) => {
+                    if line.contains('\0') {
+                        return Err(format!("could not read '{}': not a text file", self.path));
+                    }
+                    seen += 1;
+                    if seen < self.offset.unwrap_or(1) {
+                        continue;
+                    }
+                    if out.len() >= self.limit.unwrap_or(2000) {
+                        break;
+                    }
+                    let line = line.strip_suffix('\n').unwrap_or(&line);
+                    let line = line.strip_suffix('\r').unwrap_or(line);
+                    let mut capped: String = line.chars().take(2000).collect();
+                    if capped.len() != line.len() {
+                        capped.push('…');
+                    }
+                    if total + capped.len() > 1024 * 1024 {
+                        break;
+                    }
+                    total += capped.len();
+                    out.push(capped);
+                }
+                Err(e) => return Err(format!("could not read '{}': {e}", self.path)),
+            }
+        }
+        Ok(out.join("\n"))
     }
 }
 
@@ -85,7 +71,14 @@ pub struct WriteFile {
 
 impl WriteFile {
     async fn run(self) -> Result<String, String> {
-        write_creating_parents(&self.path, &self.content)
+        if let Some(parent) = Path::new(&self.path).parent()
+            && !parent.as_os_str().is_empty()
+        {
+            tokio::fs::create_dir_all(parent)
+                .await
+                .map_err(|e| format!("could not write '{}': {e}", self.path))?;
+        }
+        tokio::fs::write(&self.path, &self.content)
             .await
             .map(|()| format!("wrote {} bytes to '{}'", self.content.len(), self.path))
             .map_err(|e| format!("could not write '{}': {e}", self.path))
@@ -106,9 +99,31 @@ pub struct EditFile {
 
 impl EditFile {
     async fn run(self) -> Result<String, String> {
-        replace_unique(&self.path, &self.old_string, &self.new_string)
+        if self.old_string.is_empty() {
+            return Err(format!(
+                "could not edit '{}': old_string is empty",
+                self.path
+            ));
+        }
+        let text = tokio::fs::read_to_string(&self.path)
+            .await
+            .map_err(|e| format!("could not edit '{}': {e}", self.path))?;
+        match text.matches(&self.old_string).count() {
+            0 => Err(format!(
+                "could not edit '{}': old_string not found",
+                self.path
+            )),
+            1 => tokio::fs::write(
+                &self.path,
+                text.replacen(&self.old_string, &self.new_string, 1),
+            )
             .await
             .map(|()| format!("edited '{}'", self.path))
-            .map_err(|e| format!("could not edit '{}': {e}", self.path))
+            .map_err(|e| format!("could not edit '{}': {e}", self.path)),
+            n => Err(format!(
+                "could not edit '{}': old_string matches {n} times; include more surrounding text so it matches once",
+                self.path
+            )),
+        }
     }
 }
