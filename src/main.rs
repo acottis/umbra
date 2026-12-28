@@ -12,6 +12,10 @@ use std::collections::BTreeSet;
 use std::io;
 use std::sync::Arc;
 
+#[cfg(windows)]
+use builtins::Powershell;
+#[cfg(not(windows))]
+use builtins::ShellCommand;
 use builtins::{DeleteFile, EditFile, Fetch, OpenFile, WriteFile};
 use chat::{Chat, Image, Message, Role};
 use client::{EffortError, LlmClient};
@@ -247,13 +251,23 @@ impl App {
             tx,
             rx,
             llm: LlmClient::from_env(),
-            tools: ToolRegistry::builder()
-                .add::<OpenFile>()
-                .add::<EditFile>()
-                .add::<WriteFile>()
-                .add::<DeleteFile>()
-                .add::<Fetch>()
-                .build(),
+            tools: {
+                let mut tools = ToolRegistry::builder()
+                    .add::<OpenFile>()
+                    .add::<EditFile>()
+                    .add::<WriteFile>()
+                    .add::<DeleteFile>()
+                    .add::<Fetch>();
+                #[cfg(windows)]
+                {
+                    tools = tools.add::<Powershell>();
+                }
+                #[cfg(not(windows))]
+                {
+                    tools = tools.add::<ShellCommand>();
+                }
+                tools.build()
+            },
             quit_pending: false,
             running: true,
         }

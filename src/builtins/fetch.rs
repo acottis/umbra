@@ -1,6 +1,7 @@
 use std::fmt::Display;
 use std::time::Duration;
 
+use super::truncate;
 use base64::{Engine as _, engine::general_purpose::STANDARD};
 use ego_tree::iter::Edge;
 use readabilityrs::Readability;
@@ -53,13 +54,15 @@ impl Fetch {
                     return Err(format!("could not fetch '{}': not a text file", self.url));
                 }
                 let text = String::from_utf8_lossy(&body);
-                let text = if mime.as_deref() == Some("text/html")
-                    || text.trim_start().starts_with('<')
-                {
-                    truncate(&extract_html(&self.url, &text).unwrap_or_else(|| strip_html(&text)))
-                } else {
-                    truncate(&text)
-                };
+                let text =
+                    if mime.as_deref() == Some("text/html") || text.trim_start().starts_with('<') {
+                        truncate(
+                            &extract_html(&self.url, &text).unwrap_or_else(|| strip_html(&text)),
+                            MAX_TEXT_BYTES,
+                        )
+                    } else {
+                        truncate(&text, MAX_TEXT_BYTES)
+                    };
                 Ok(ToolResult::text(text))
             }
         }
@@ -75,11 +78,7 @@ impl Fetch {
             ));
         }
         let mut body = bytes::BytesMut::new();
-        while let Some(chunk) = response
-            .chunk()
-            .await
-            .map_err(|e| self.error(e))?
-        {
+        while let Some(chunk) = response.chunk().await.map_err(|e| self.error(e))? {
             if body.len() + chunk.len() > MAX_BYTES {
                 return Err(format!(
                     "could not fetch '{}': response too large",
@@ -113,18 +112,6 @@ impl Fetch {
 
 fn is_image(mime: &str) -> bool {
     mime.starts_with("image/")
-}
-
-fn truncate(text: &str) -> String {
-    if text.len() <= MAX_TEXT_BYTES {
-        text.to_string()
-    } else {
-        let mut end = MAX_TEXT_BYTES;
-        while !text.is_char_boundary(end) {
-            end -= 1;
-        }
-        format!("{}\n[truncated]", &text[..end])
-    }
 }
 
 fn extract_html(url: &str, text: &str) -> Option<String> {

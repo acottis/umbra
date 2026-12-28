@@ -46,9 +46,10 @@ impl Widget for &ApprovalBar<'_> {
             })
             .collect();
         Paragraph::new(lines)
-            .block(Block::bordered().title(
-                " ↑↓ select · y approve · n deny · a approve all · esc deny all ",
-            ))
+            .block(
+                Block::bordered()
+                    .title(" ↑↓ select · y approve · n deny · a approve all · esc deny all "),
+            )
             .render(area, buf);
     }
 }

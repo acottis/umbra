@@ -1,7 +1,6 @@
 use std::time::Duration;
 
 use crate::chat::{ChatMessage, Message, ToolCall};
-use tools::ToolSpec;
 use async_openai::{
     Client,
     config::OpenAIConfig,
@@ -15,6 +14,7 @@ use async_openai::{
 };
 use futures::StreamExt;
 use serde_json::Value;
+use tools::ToolSpec;
 
 pub use async_openai::types::responses::ReasoningEffort as Effort;
 
@@ -179,14 +179,16 @@ async fn fetch_model_info(
         .as_u64()
         .or_else(|| entry["meta"]["n_ctx"].as_u64())
         .and_then(|n| u32::try_from(n).ok());
-    let efforts = entry["reasoning"]["supported_efforts"].as_array().and_then(|listed| {
-        let efforts: Vec<Effort> = EFFORT_LEVELS
-            .iter()
-            .filter(|(name, _)| listed.iter().any(|v| v == name))
-            .map(|(_, effort)| effort.clone())
-            .collect();
-        (!efforts.is_empty()).then_some(efforts)
-    });
+    let efforts = entry["reasoning"]["supported_efforts"]
+        .as_array()
+        .and_then(|listed| {
+            let efforts: Vec<Effort> = EFFORT_LEVELS
+                .iter()
+                .filter(|(name, _)| listed.iter().any(|v| v == name))
+                .map(|(_, effort)| effort.clone())
+                .collect();
+            (!efforts.is_empty()).then_some(efforts)
+        });
     (efforts, context_window)
 }
 

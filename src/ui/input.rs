@@ -26,9 +26,7 @@ pub struct InputBoxState {
 
 impl InputBox<'_> {
     pub fn height(&self, width: usize, max_height: u16) -> u16 {
-        let rows = input_rows(self.text, width)
-            .max(1)
-            .min(max_height as usize) as u16;
+        let rows = input_rows(self.text, width).max(1).min(max_height as usize) as u16;
         let chips = self.pending.len() as u16;
         (rows + chips + INPUT_BORDER_ROWS).min(max_height)
     }
@@ -44,7 +42,6 @@ impl InputBox<'_> {
             Block::bordered()
         }
     }
-
 }
 
 impl StatefulWidget for &InputBox<'_> {

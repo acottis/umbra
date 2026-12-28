@@ -236,10 +236,7 @@ impl Turn {
         let (gated, auto): (Vec<_>, Vec<_>) = std::mem::take(&mut self.collected)
             .into_iter()
             .partition(|call| tools.requires_approval(&call.name));
-        self.decided = auto
-            .into_iter()
-            .map(DecidedToolCall::approved)
-            .collect();
+        self.decided = auto.into_iter().map(DecidedToolCall::approved).collect();
         self.pending = gated;
         self.selected = 0;
         if self.pending.is_empty() {
