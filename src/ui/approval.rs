@@ -104,7 +104,7 @@ fn next_token(text: &str, pos: usize) -> (usize, Color) {
             Color::Reset,
         ),
         byte if byte.is_ascii_alphabetic() => (
-            scan(bytes, pos, |b| matches!(b, b'a'..=b'z' | b'A'..=b'Z')),
+            scan(bytes, pos, |b| b.is_ascii_alphabetic()),
             Color::Magenta,
         ),
         _ => (pos + 1, Color::DarkGray),

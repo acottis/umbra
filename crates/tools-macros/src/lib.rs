@@ -290,8 +290,8 @@ fn schema_for_type(ty: &Type) -> Result<(TokenStream2, bool), syn::Error> {
         }
         "String" | "str" | "PathBuf" => Ok((typed("string"), false)),
         "bool" => Ok((typed("boolean"), false)),
-        "i8" | "i16" | "i32" | "i64" | "i128" | "isize" | "u8" | "u16" | "u32" | "u64"
-        | "u128" | "usize" => Ok((typed("integer"), false)),
+        "i8" | "i16" | "i32" | "i64" | "i128" | "isize" | "u8" | "u16" | "u32" | "u64" | "u128"
+        | "usize" => Ok((typed("integer"), false)),
         "f32" | "f64" => Ok((typed("number"), false)),
         other => Err(syn::Error::new_spanned(
             segment,
