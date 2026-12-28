@@ -22,6 +22,8 @@ impl InputEditor {
     }
 
     pub fn clear(&mut self) {
+        self.end_history_mode();
+        self.draft.clear();
         self.text.clear();
         self.cursor = 0;
     }
@@ -36,8 +38,6 @@ impl InputEditor {
         if !entry.is_empty() && self.history.last().map(String::as_str) != Some(entry) {
             self.history.push(entry.to_string());
         }
-        self.end_history_mode();
-        self.draft.clear();
         self.clear();
     }
 

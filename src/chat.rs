@@ -71,6 +71,7 @@ impl Chat {
 
     pub fn clear(&mut self) {
         self.messages.clear();
+        self.streaming = false;
     }
 
     pub fn truncate(&mut self, len: usize) {
