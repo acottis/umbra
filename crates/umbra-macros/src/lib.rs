@@ -9,10 +9,9 @@ use syn::{
 #[proc_macro_derive(Schema)]
 pub fn derive_schema(input: TokenStream) -> TokenStream {
     let input = parse_macro_input!(input as DeriveInput);
-    match impl_schema(&input) {
-        Ok(tokens) => tokens.into(),
-        Err(error) => error.to_compile_error().into(),
-    }
+    impl_schema(&input)
+        .unwrap_or_else(syn::Error::into_compile_error)
+        .into()
 }
 
 fn impl_schema(input: &DeriveInput) -> Result<TokenStream2, syn::Error> {
@@ -22,23 +21,19 @@ fn impl_schema(input: &DeriveInput) -> Result<TokenStream2, syn::Error> {
             "Schema derive only supports non-generic structs",
         ));
     }
-    let fields = match &input.data {
-        Data::Struct(data) => match &data.fields {
-            Fields::Named(named) => &named.named,
-            _ => {
-                return Err(syn::Error::new_spanned(
-                    &input.ident,
-                    "Schema derive only supports named structs",
-                ));
-            }
-        },
-        _ => {
-            return Err(syn::Error::new_spanned(
-                &input.ident,
-                "Schema derive only supports named structs",
-            ));
-        }
+    let Data::Struct(data) = &input.data else {
+        return Err(syn::Error::new_spanned(
+            &input.ident,
+            "Schema derive only supports named structs",
+        ));
     };
+    let Fields::Named(named) = &data.fields else {
+        return Err(syn::Error::new_spanned(
+            &input.ident,
+            "Schema derive only supports named structs",
+        ));
+    };
+    let fields = &named.named;
     let mut names = Vec::new();
     let mut schemas = Vec::new();
     let mut required = Vec::new();
@@ -81,7 +76,7 @@ fn impl_schema(input: &DeriveInput) -> Result<TokenStream2, syn::Error> {
                 )*
                 serde_json::json!({
                     "type": "object",
-                    "properties": serde_json::Value::Object(properties),
+                    "properties": properties,
                     "required": [#(#required),*],
                 })
             }
