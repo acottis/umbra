@@ -2,51 +2,100 @@ use proc_macro::TokenStream;
 use proc_macro2::{Span, TokenStream as TokenStream2};
 use quote::quote;
 use syn::{
-    Data, DeriveInput, Expr, ExprLit, Field, Fields, GenericArgument, Lit, Meta,
+    Attribute, Data, DeriveInput, Expr, ExprLit, Field, Fields, GenericArgument, Lit, Meta,
     PathArguments, PathSegment, Token, Type, parse_macro_input, punctuated::Punctuated,
 };
 
-#[proc_macro_derive(Schema)]
-pub fn derive_schema(input: TokenStream) -> TokenStream {
+/// Derive macro for umbra tools.
+///
+/// `#[derive(Tool)]` on a struct whose fields are the tool's inputs generates
+/// the `crate::tool::Tool` impl: the name (snake_case of the struct name),
+/// the description (from the struct doc comment), the approval flag, and the
+/// JSON Schema for the arguments in `parameters()`. `call` delegates to an
+/// inherent `async fn run(self) -> Result<String, String>` you write yourself.
+/// The struct must also derive `serde::Deserialize` for argument parsing.
+///
+/// ```rust,ignore
+/// use umbra_macros::Tool as ToolDerive;
+///
+/// /// Open a file when given a full path and return its contents.
+/// #[derive(Deserialize, ToolDerive)]
+/// struct OpenFile {
+///     /// Full path of the file to open.
+///     path: String,
+/// }
+///
+/// impl OpenFile {
+///     async fn run(self) -> Result<String, String> {
+///         read_capped(&self.path).await.map_err(|e| e.to_string())
+///     }
+/// }
+/// ```
+///
+/// Field doc comments become the argument descriptions, and
+/// `#[serde(rename = "...")]` overrides an argument's name.
+///
+/// ## Attributes
+///
+/// ### `#[tool(approval)]`
+///
+/// Marks the tool as requiring user approval. Sets the generated
+/// `REQUIRES_APPROVAL` constant to `true` (default `false` without the
+/// attribute), so the agent asks the user before running the tool. It is
+/// the only supported `#[tool(...)]` key; any other key is a compile error.
+///
+/// ```rust,ignore
+/// /// Create a file, or replace the whole contents of an existing one.
+/// #[derive(Deserialize, ToolDerive)]
+/// #[tool(approval)]
+/// struct WriteFile {
+///     path: String,
+///     content: String,
+/// }
+/// ```
+///
+/// Register each derived tool with `from_tool::<Name>()` in
+/// `ToolRegistry::new()`.
+#[proc_macro_derive(Tool, attributes(tool))]
+pub fn derive_tool(input: TokenStream) -> TokenStream {
     let input = parse_macro_input!(input as DeriveInput);
-    impl_schema(&input)
+    impl_tool(&input)
         .unwrap_or_else(syn::Error::into_compile_error)
         .into()
 }
 
-fn impl_schema(input: &DeriveInput) -> Result<TokenStream2, syn::Error> {
+fn impl_tool(input: &DeriveInput) -> Result<TokenStream2, syn::Error> {
     if !input.generics.params.is_empty() {
         return Err(syn::Error::new_spanned(
             &input.ident,
-            "Schema derive only supports non-generic structs",
+            "Tool derive only supports non-generic structs",
         ));
     }
     let Data::Struct(data) = &input.data else {
         return Err(syn::Error::new_spanned(
             &input.ident,
-            "Schema derive only supports named structs",
+            "Tool derive only supports named structs",
         ));
     };
     let Fields::Named(named) = &data.fields else {
         return Err(syn::Error::new_spanned(
             &input.ident,
-            "Schema derive only supports named structs",
+            "Tool derive only supports named structs",
         ));
     };
-    let fields = &named.named;
     let mut names = Vec::new();
     let mut schemas = Vec::new();
     let mut required = Vec::new();
-    for field in fields {
+    for field in &named.named {
         let Some(ident) = &field.ident else {
             return Err(syn::Error::new_spanned(
                 field,
-                "Schema derive only supports named fields",
+                "Tool derive only supports named fields",
             ));
         };
         let name = serde_rename(field).unwrap_or_else(|| ident.to_string());
         let (schema, optional) = schema_for_type(&field.ty)?;
-        let schema = match doc_description(field) {
+        let schema = match doc_description(&field.attrs) {
             Some(description) => {
                 let description = syn::LitStr::new(&description, Span::call_site());
                 quote! {
@@ -67,9 +116,25 @@ fn impl_schema(input: &DeriveInput) -> Result<TokenStream2, syn::Error> {
         }
     }
     let ident = &input.ident;
+    let name = syn::LitStr::new(&snake_case(&ident.to_string()), Span::call_site());
+    let description = match doc_description(&input.attrs) {
+        Some(description) => {
+            let description = syn::LitStr::new(&description, Span::call_site());
+            quote! { Some(#description) }
+        }
+        None => quote! { None },
+    };
+    let requires_approval = requires_approval(input)?;
     Ok(quote! {
-        impl #ident {
-            pub(crate) fn parameters() -> serde_json::Value {
+        impl crate::tool::Tool for #ident {
+            type Input = Self;
+            type Output = String;
+
+            const NAME: &'static str = #name;
+            const DESCRIPTION: Option<&'static str> = #description;
+            const REQUIRES_APPROVAL: bool = #requires_approval;
+
+            fn parameters() -> serde_json::Value {
                 let mut properties = serde_json::Map::new();
                 #(
                     properties.insert(#names.to_string(), #schemas);
@@ -80,8 +145,52 @@ fn impl_schema(input: &DeriveInput) -> Result<TokenStream2, syn::Error> {
                     "required": [#(#required),*],
                 })
             }
+
+            async fn call(input: Self::Input) -> Result<Self::Output, String> {
+                input.run().await
+            }
         }
     })
+}
+
+fn snake_case(name: &str) -> String {
+    let mut result = String::with_capacity(name.len());
+    for (index, ch) in name.chars().enumerate() {
+        if ch.is_uppercase() {
+            if index != 0 {
+                result.push('_');
+            }
+            result.extend(ch.to_lowercase());
+        } else {
+            result.push(ch);
+        }
+    }
+    result
+}
+
+fn requires_approval(input: &DeriveInput) -> Result<bool, syn::Error> {
+    let mut approval = false;
+    for attr in &input.attrs {
+        if !attr.path().is_ident("tool") {
+            continue;
+        }
+        let metas = attr
+            .parse_args_with(Punctuated::<Meta, Token![,]>::parse_terminated)
+            .map_err(|e| syn::Error::new_spanned(attr, e.to_string()))?;
+        for meta in metas {
+            if let Meta::Path(ref path) = meta
+                && path.is_ident("approval")
+            {
+                approval = true;
+            } else {
+                return Err(syn::Error::new_spanned(
+                    &meta,
+                    "unknown #[tool(...)] attribute; only `approval` is supported",
+                ));
+            }
+        }
+    }
+    Ok(approval)
 }
 
 fn serde_rename(field: &Field) -> Option<String> {
@@ -107,9 +216,8 @@ fn serde_rename(field: &Field) -> Option<String> {
     None
 }
 
-fn doc_description(field: &Field) -> Option<String> {
-    let lines: Vec<_> = field
-        .attrs
+fn doc_description(attrs: &[Attribute]) -> Option<String> {
+    let lines: Vec<_> = attrs
         .iter()
         .filter(|attr| attr.path().is_ident("doc"))
         .filter_map(|attr| {
@@ -133,10 +241,10 @@ fn doc_description(field: &Field) -> Option<String> {
 
 fn schema_for_type(ty: &Type) -> Result<(TokenStream2, bool), syn::Error> {
     let Type::Path(path) = ty else {
-        return Err(syn::Error::new_spanned(ty, "unsupported Schema field type"));
+        return Err(syn::Error::new_spanned(ty, "unsupported Tool field type"));
     };
     let Some(segment) = path.path.segments.last() else {
-        return Err(syn::Error::new_spanned(path, "unsupported Schema field type"));
+        return Err(syn::Error::new_spanned(path, "unsupported Tool field type"));
     };
     match segment.ident.to_string().as_str() {
         "Option" => {
@@ -171,7 +279,7 @@ fn schema_for_type(ty: &Type) -> Result<(TokenStream2, bool), syn::Error> {
         "f32" | "f64" => Ok((typed("number"), false)),
         other => Err(syn::Error::new_spanned(
             segment,
-            format!("unsupported Schema field type: {other}"),
+            format!("unsupported Tool field type: {other}"),
         )),
     }
 }
