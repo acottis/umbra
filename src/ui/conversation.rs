@@ -388,7 +388,7 @@ impl ConversationView {
         self.scroll_to = Some(index);
     }
 
-    pub fn to_bottom(&mut self) {
+    pub fn scroll_to_bottom(&mut self) {
         self.follow = true;
         self.scroll_to = None;
     }

@@ -197,7 +197,7 @@ impl Tab {
             self.pending_images = images;
         }
         self.rewind = None;
-        self.view.to_bottom();
+        self.view.scroll_to_bottom();
     }
 
     fn undo_rewind(&mut self) {
@@ -317,8 +317,8 @@ impl App {
             self.quit_pending = false;
             return;
         }
-        if !self.tabs[self.active].turn.approval_pending().is_empty()
-            && !(key.code == KeyCode::Char('c') && ctrl)
+        if !(self.tabs[self.active].turn.approval_pending().is_empty()
+            || key.code == KeyCode::Char('c') && ctrl)
         {
             let llm = &self.llm;
             let tools = &self.tools;
