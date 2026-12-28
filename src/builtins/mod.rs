@@ -1,3 +1,4 @@
+mod datetime;
 mod fetch;
 mod file;
 #[cfg(windows)]
@@ -5,6 +6,7 @@ mod powershell;
 #[cfg(not(windows))]
 mod shell;
 
+pub use datetime::CurrentDateTime;
 pub use fetch::Fetch;
 pub use file::{DeleteFile, EditFile, OpenFile, WriteFile};
 #[cfg(windows)]

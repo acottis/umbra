@@ -16,10 +16,10 @@ use std::sync::Arc;
 use builtins::Powershell;
 #[cfg(not(windows))]
 use builtins::ShellCommand;
-use builtins::{DeleteFile, EditFile, Fetch, OpenFile, WriteFile};
+use builtins::{CurrentDateTime, DeleteFile, EditFile, Fetch, OpenFile, WriteFile};
 use chat::{Chat, Image, Message, Role};
 use client::{EffortError, LlmClient};
-use command::{ArgSource, Command, Completer};
+use command::{ArgSource, Command};
 use crossterm::event::{
     DisableBracketedPaste, DisableMouseCapture, EnableBracketedPaste, EnableMouseCapture, Event,
     EventStream, KeyCode, KeyEvent, KeyEventKind, KeyModifiers,
@@ -36,7 +36,7 @@ use skills::SkillRegistry;
 use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender, unbounded_channel};
 use tools::ToolRegistry;
 use turn::{TaggedEvent, Turn};
-use ui::{ConversationView, InputBoxState, TabAction, TabInfo, TabsBar};
+use ui::{Completer, ConversationView, InputBoxState, TabAction, TabInfo, TabsBar};
 
 struct TerminalModes;
 
@@ -257,7 +257,8 @@ impl App {
                     .add::<EditFile>()
                     .add::<WriteFile>()
                     .add::<DeleteFile>()
-                    .add::<Fetch>();
+                    .add::<Fetch>()
+                    .add::<CurrentDateTime>();
                 #[cfg(windows)]
                 {
                     tools = tools.add::<Powershell>();

@@ -1,4 +1,6 @@
 mod approval;
+mod chips;
+mod completion;
 mod context;
 mod conversation;
 mod input;
@@ -6,18 +8,18 @@ mod popup;
 mod tabs;
 
 pub use approval::ApprovalBar;
+pub use chips::chip_lines;
+pub use completion::Completer;
 pub use context::ContextUsage;
 pub use conversation::{Conversation, ConversationView};
 pub use input::{InputBox, InputBoxState};
 pub use popup::Popup;
 pub use tabs::{TabAction, TabInfo, TabsBar};
 
-use crate::{Tab, chat::Image};
+use crate::Tab;
 use ratatui::{
     Frame,
     layout::{Constraint, Layout},
-    style::{Color, Style},
-    text::{Line, Span},
 };
 
 pub fn draw(
@@ -84,31 +86,5 @@ pub fn draw(
     }
     if let Some((current, max)) = context {
         frame.render_widget(&ContextUsage { current, max }, input_area);
-    }
-}
-
-fn chip_lines(images: &[Image]) -> Vec<Line<'static>> {
-    images
-        .iter()
-        .map(|image| {
-            Line::from(Span::styled(
-                chip_text(image),
-                Style::default().fg(Color::Magenta),
-            ))
-        })
-        .collect()
-}
-
-fn chip_text(image: &Image) -> String {
-    format!("🖼 {} ({})", image.mime, human_size(image.data.len()))
-}
-
-fn human_size(bytes: usize) -> String {
-    if bytes >= 1024 * 1024 {
-        format!("{:.1} MB", bytes as f64 / (1024.0 * 1024.0))
-    } else if bytes >= 1024 {
-        format!("{} KB", bytes / 1024)
-    } else {
-        format!("{bytes} B")
     }
 }
