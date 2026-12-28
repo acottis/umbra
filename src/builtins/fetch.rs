@@ -8,7 +8,12 @@ use tools::Tool;
 const TIMEOUT: Duration = Duration::from_secs(30);
 const MAX_CHARS: usize = 1024 * 1024;
 
-/// Fetch a URL with an HTTP GET and return its response body as text. For general knowledge lookups, start at https://en.wikipedia.org/w/api.php. Fails on non-success status codes and non-text content types.
+/// Fetch a URL with an HTTP GET and return its response body as text.
+///
+/// - For general knowledge lookups, start at https://en.wikipedia.org/w/api.php.
+/// - For web searches, start at https://api.duckduckgo.com/?q=<query>&format=json.
+///
+/// Fails on non-success status codes and non-text content types.
 #[derive(Deserialize, Tool)]
 pub struct Fetch {
     /// URL to fetch.
@@ -71,7 +76,13 @@ fn is_text_content_type(content_type: &str) -> bool {
         .trim()
         .to_ascii_lowercase();
     mime.starts_with("text/")
-        || matches!(mime.as_str(), "application/json" | "application/xml")
+        || matches!(
+            mime.as_str(),
+            "application/json"
+                | "application/xml"
+                | "application/javascript"
+                | "application/x-javascript"
+        )
         || mime.ends_with("+json")
         || mime.ends_with("+xml")
 }

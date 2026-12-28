@@ -249,7 +249,7 @@ fn doc_description(attrs: &[Attribute]) -> Option<String> {
             (!line.is_empty()).then(|| line.to_string())
         })
         .collect();
-    (!lines.is_empty()).then(|| lines.join(" "))
+    (!lines.is_empty()).then(|| lines.join("\n"))
 }
 
 fn schema_for_type(ty: &Type) -> Result<(TokenStream2, bool), syn::Error> {
