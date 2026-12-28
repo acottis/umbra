@@ -32,7 +32,7 @@ use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender, unbounded_channel};
 use tool::{EditFile, OpenFile, WriteFile};
 use tools::ToolRegistry;
 use turn::{TaggedEvent, Turn};
-use ui::{ConversationView, InputBoxState, TabAction, TabsBar, TabInfo};
+use ui::{ConversationView, InputBoxState, TabAction, TabInfo, TabsBar};
 
 struct TerminalModes;
 
@@ -277,7 +277,10 @@ impl App {
                 ArgSource::Efforts => self.llm.effort_names(),
             });
         }
-        let tabs = TabsBar { tabs: &tabs, active };
+        let tabs = TabsBar {
+            tabs: &tabs,
+            active,
+        };
         ui::draw(frame, &mut self.tabs[active], &tabs, self.quit_pending);
     }
 
@@ -378,8 +381,7 @@ impl App {
                 let browsing = tab.input.history_mode();
                 if up && (browsing || !(tab.input.move_up() || tab.completer.cycle(-1))) {
                     tab.input.history_prev();
-                } else if !up && (browsing || !(tab.input.move_down() || tab.completer.cycle(1)))
-                {
+                } else if !up && (browsing || !(tab.input.move_down() || tab.completer.cycle(1))) {
                     tab.input.history_next();
                 }
             }
@@ -508,8 +510,8 @@ impl App {
             }
             dirty = tokio::select! {
                 term_event = term_events.next() => self.on_terminal_event(term_event),
-                tagged = self.rx.recv() => {
-                    let mut next = tagged;
+                turn_event = self.rx.recv() => {
+                    let mut next = turn_event;
                     while let Some(tagged) = next {
                         self.on_turn_event(tagged);
                         next = self.rx.try_recv().ok();

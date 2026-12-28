@@ -13,11 +13,11 @@ struct Frontmatter {
     description: Option<String>,
 }
 
-pub struct Skill {
+struct Skill {
     name: String,
     description: String,
-    dir: PathBuf,
     body: String,
+    path: PathBuf,
 }
 
 pub struct SkillRegistry {
@@ -57,7 +57,7 @@ impl SkillRegistry {
                 out,
                 "## {}\n**Path:** `{}`\n{}\n",
                 skill.name,
-                skill.dir.display(),
+                skill.path.display(),
                 skill.description
             );
         }
@@ -151,7 +151,8 @@ fn skill_dirs(root: &Path) -> Vec<PathBuf> {
 }
 
 fn load_skill(dir: &Path, diagnostics: &mut Vec<String>) -> Option<Skill> {
-    let text = fs::read_to_string(dir.join("SKILL.md")).ok()?;
+    let path = dir.join("SKILL.md");
+    let text = fs::read_to_string(&path).ok()?;
     let dir_name = dir
         .file_name()
         .map(|name| name.to_string_lossy().into_owned())
@@ -177,8 +178,8 @@ fn load_skill(dir: &Path, diagnostics: &mut Vec<String>) -> Option<Skill> {
     Some(Skill {
         name: frontmatter.name.unwrap_or(dir_name),
         description: description.trim().to_string(),
-        dir: dir.to_path_buf(),
         body: body.to_string(),
+        path,
     })
 }
 
@@ -197,33 +198,11 @@ fn split_frontmatter(text: &str) -> Option<(&str, &str)> {
 
 fn activation_content(skill: &Skill) -> String {
     let mut out = format!("Skill: {}\n\n{}", skill.name, skill.body);
+    let dir = skill.path.parent().unwrap_or(Path::new(""));
     let _ = writeln!(
         out,
         "\n\nSkill directory: {}\nRelative paths in this skill are relative to the skill directory.",
-        skill.dir.display()
+        dir.display()
     );
-    let mut files = Vec::new();
-    collect_files(&skill.dir, &skill.dir, &mut files);
-    if !files.is_empty() {
-        let _ = writeln!(out, "\nResources:");
-        for file in &files {
-            let _ = writeln!(out, "  {file}");
-        }
-    }
     out
-}
-
-fn collect_files(base: &Path, dir: &Path, out: &mut Vec<String>) {
-    for path in sorted_entries(dir) {
-        if dir == base && path.file_name().is_some_and(|name| name == "SKILL.md") {
-            continue;
-        }
-        if path.is_dir() {
-            collect_files(base, &path, out);
-        } else if path.is_file()
-            && let Ok(rel) = path.strip_prefix(base)
-        {
-            out.push(rel.display().to_string());
-        }
-    }
 }
