@@ -1,5 +1,5 @@
 use futures::future::join_all;
-use tokio::sync::mpsc::UnboundedSender;
+use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender, unbounded_channel};
 use tokio::task::JoinHandle;
 
 use crate::chat::{Chat, ToolCall};
@@ -18,6 +18,30 @@ pub struct TaggedEvent {
     pub id: u64,
     pub epoch: u64,
     pub event: TurnEvent,
+}
+
+pub struct TurnEvents {
+    tx: UnboundedSender<TaggedEvent>,
+    rx: UnboundedReceiver<TaggedEvent>,
+}
+
+impl TurnEvents {
+    pub fn new() -> Self {
+        let (tx, rx) = unbounded_channel();
+        Self { tx, rx }
+    }
+
+    pub fn sender(&self) -> UnboundedSender<TaggedEvent> {
+        self.tx.clone()
+    }
+
+    pub async fn recv(&mut self) -> Option<TaggedEvent> {
+        self.rx.recv().await
+    }
+
+    pub fn try_recv(&mut self) -> Option<TaggedEvent> {
+        self.rx.try_recv().ok()
+    }
 }
 
 struct DecidedToolCall {

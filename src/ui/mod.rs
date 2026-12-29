@@ -16,7 +16,7 @@ pub use input::{InputBox, InputBoxState};
 pub use popup::Popup;
 pub use tabs::{TabAction, TabInfo, TabsBar};
 
-use crate::Tab;
+use crate::tab::Tab;
 use ratatui::{
     Frame,
     layout::{Constraint, Layout},
