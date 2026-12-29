@@ -66,6 +66,7 @@ pub struct LlmClient {
     supported: Option<Vec<Effort>>,
     context_window: Option<u32>,
     available: Option<Vec<String>>,
+    system_prompt: Option<String>,
 }
 
 impl LlmClient {
@@ -82,6 +83,16 @@ impl LlmClient {
                 .with_api_key(api_key.clone())
                 .with_api_base(base_url.clone()),
         );
+        let system_prompt = std::env::var_os("USERPROFILE")
+            .or_else(|| std::env::var_os("HOME"))
+            .and_then(|home| {
+                std::fs::read_to_string(
+                    std::path::Path::new(&home).join(".umbra").join("system.md"),
+                )
+                .ok()
+            })
+            .map(|prompt| prompt.trim().to_string())
+            .filter(|prompt| !prompt.is_empty());
         Self {
             client,
             http,
@@ -92,6 +103,7 @@ impl LlmClient {
             supported: None,
             context_window: None,
             available: None,
+            system_prompt,
         }
     }
 
@@ -178,13 +190,16 @@ impl LlmClient {
     where
         F: Fn(StreamEvent) + Send + 'static,
     {
-        let request = CreateResponseArgs::default()
+        let mut request = CreateResponseArgs::default();
+        request
             .model(self.model.clone())
             .input(build_input(messages))
             .tools(tools.iter().map(provider_tool).collect::<Vec<_>>())
-            .reasoning(self.effort.clone())
-            .build();
-        run_stream(self.client.clone(), request, emit)
+            .reasoning(self.effort.clone());
+        if let Some(prompt) = &self.system_prompt {
+            request.instructions(prompt.clone());
+        }
+        run_stream(self.client.clone(), request.build(), emit)
     }
 }
 
