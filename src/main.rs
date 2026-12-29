@@ -16,7 +16,9 @@ use std::sync::Arc;
 use builtins::Powershell;
 #[cfg(not(windows))]
 use builtins::ShellCommand;
-use builtins::{CurrentDateTime, DeleteFile, EditFile, Fetch, OpenFile, WriteFile};
+use builtins::{
+    CurrentDateTime, DeleteFile, EditFile, Fetch, OpenFile, WriteFile, http_client,
+};
 use client::{EffortError, LlmClient};
 use command::{ArgSource, Command};
 use crossterm::event::{
@@ -90,7 +92,7 @@ impl App {
                     .add::<EditFile>()
                     .add::<WriteFile>()
                     .add::<DeleteFile>()
-                    .add::<Fetch>()
+                    .add_with_ctx::<Fetch>(Arc::new(http_client()))
                     .add::<CurrentDateTime>();
                 #[cfg(windows)]
                 {

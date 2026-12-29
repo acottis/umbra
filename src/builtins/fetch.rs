@@ -13,7 +13,6 @@ use scraper::{ElementRef, Html, Node};
 use serde::Deserialize;
 use tools::{Tool, ToolResult};
 
-const TIMEOUT: Duration = Duration::from_secs(30);
 const MAX_BYTES: usize = 10 * 1024 * 1024;
 const MAX_TEXT_BYTES: usize = 500 * 1024;
 
@@ -27,15 +26,15 @@ const MAX_TEXT_BYTES: usize = 500 * 1024;
 ///
 /// Fails on non-success status codes and content types that are neither text nor images.
 #[derive(Deserialize, Tool)]
-#[tool(approval)]
+#[tool(approval, ctx = reqwest::Client)]
 pub struct Fetch {
     /// URL to fetch.
     url: String,
 }
 
 impl Fetch {
-    async fn run(self) -> Result<ToolResult, String> {
-        let response = self.request().await?;
+    async fn run(self, http: &Client) -> Result<ToolResult, String> {
+        let response = self.request(http).await?;
         match mime_type(&response) {
             Some(mime) if is_image(&mime) => {
                 let body = self.download(response).await?;
@@ -90,14 +89,8 @@ impl Fetch {
         Ok(body.freeze())
     }
 
-    async fn request(&self) -> Result<Response, String> {
-        let client = Client::builder()
-            .timeout(TIMEOUT)
-            .user_agent("umbra/0.1.0")
-            .build()
-            .map_err(|e| self.error(e))?;
-        client
-            .get(&self.url)
+    async fn request(&self, http: &Client) -> Result<Response, String> {
+        http.get(&self.url)
             .send()
             .await
             .map_err(|e| self.error(e))?
@@ -108,6 +101,14 @@ impl Fetch {
     fn error(&self, error: impl Display) -> String {
         format!("could not fetch '{}': {error}", self.url)
     }
+}
+
+pub fn http_client() -> Client {
+    Client::builder()
+        .timeout(Duration::from_secs(30))
+        .user_agent("umbra/0.1.0")
+        .build()
+        .unwrap_or_default()
 }
 
 fn is_image(mime: &str) -> bool {

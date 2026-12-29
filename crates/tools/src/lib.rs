@@ -1,6 +1,7 @@
 use std::fmt;
 use std::future::Future;
 use std::pin::Pin;
+use std::sync::Arc;
 
 use serde_json::Value;
 
@@ -26,9 +27,13 @@ impl ToolResult {
 
 /// Implemented by the `Tool` derive. The derive generates `spec()` from the
 /// struct's fields and doc comments; the only part a tool author writes is
-/// `async fn run(self) -> Result<ToolResult, String>`.
+/// `async fn run(self, ctx: &Self::Ctx) -> Result<ToolResult, String>`.
+/// `Ctx` is the dependency type declared with `#[tool(ctx = D)]` (default
+/// `()`); `spec()` captures an `Arc<Ctx>` in the generated `run` closure,
+/// supplied at registration time.
 pub trait Tool {
-    fn spec() -> ToolSpec;
+    type Ctx: Send + Sync + 'static;
+    fn spec(ctx: Arc<Self::Ctx>) -> ToolSpec;
 }
 
 pub enum ToolError {
@@ -66,8 +71,13 @@ pub struct ToolRegistryBuilder {
 }
 
 impl ToolRegistryBuilder {
-    pub fn add<T: Tool>(mut self) -> Self {
-        self.tools.push(T::spec());
+    pub fn add<T: Tool<Ctx = ()>>(mut self) -> Self {
+        self.tools.push(T::spec(Arc::new(())));
+        self
+    }
+
+    pub fn add_with_ctx<T: Tool>(mut self, ctx: Arc<T::Ctx>) -> Self {
+        self.tools.push(T::spec(ctx));
         self
     }
 

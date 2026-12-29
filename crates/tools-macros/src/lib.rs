@@ -13,8 +13,10 @@ use syn::{
 /// the description (from the struct doc comment), the approval flag, and the
 /// JSON Schema for the arguments. The spec's `run` parses the JSON arguments
 /// into the struct and delegates to an inherent
-/// `async fn run(self) -> Result<ToolResult, String>` you write yourself.
-/// The struct must also derive `serde::Deserialize` for argument parsing.
+/// `async fn run(self, ctx: &Self::Ctx) -> Result<ToolResult, String>` you
+/// write yourself, where `Ctx` is the dependency type named by
+/// `#[tool(ctx = D)]` (default `()`). The struct must also derive
+/// `serde::Deserialize` for argument parsing.
 ///
 /// ```rust,ignore
 /// use tools::{Tool, ToolResult};
@@ -27,7 +29,7 @@ use syn::{
 /// }
 ///
 /// impl OpenFile {
-///     async fn run(self) -> Result<ToolResult, String> {
+///     async fn run(self, _ctx: &()) -> Result<ToolResult, String> {
 ///         read_capped(&self.path)
 ///             .await
 ///             .map(ToolResult::text)
@@ -41,17 +43,23 @@ use syn::{
 ///
 /// ## Attributes
 ///
+/// ### `#[tool(ctx = D)]`
+///
+/// Names the dependency type passed to `run` as its first argument.
+/// `spec()` takes an `Arc<D>` at registration time and captures it in the
+/// `run` closure, so register such tools with
+/// `ToolRegistry::builder().add_with_ctx::<T>(Arc::new(ctx))`. Defaults to
+/// `()`; tools that do not use it still take it, as `_ctx`.
+///
 /// ### `#[tool(approval)]`
 ///
-/// Marks the tool as requiring user approval. Sets the generated
-/// `REQUIRES_APPROVAL` constant to `true` (default `false` without the
-/// attribute), so the agent asks the user before running the tool. It is
-/// the only supported `#[tool(...)]` key; any other key is a compile error.
+/// Marks the tool as requiring user approval, so the agent asks the user
+/// before running the tool. Default is `false` without the attribute.
 ///
 /// ```rust,ignore
 /// /// Create a file, or replace the whole contents of an existing one.
 /// #[derive(Deserialize, Tool)]
-/// #[tool(approval)]
+/// #[tool(approval, ctx = reqwest::Client)]
 /// struct WriteFile {
 ///     path: String,
 ///     content: String,
@@ -128,10 +136,11 @@ fn impl_tool(input: &DeriveInput) -> Result<TokenStream2, syn::Error> {
         }
         None => quote! { None },
     };
-    let requires_approval = requires_approval(input)?;
+    let (requires_approval, ctx) = tool_attrs(input)?;
     Ok(quote! {
         impl ::tools::Tool for #ident {
-            fn spec() -> ::tools::ToolSpec {
+            type Ctx = #ctx;
+            fn spec(ctx: std::sync::Arc<#ctx>) -> ::tools::ToolSpec {
                 ::tools::ToolSpec {
                     name: #name,
                     description: #description,
@@ -156,9 +165,10 @@ fn impl_tool(input: &DeriveInput) -> Result<TokenStream2, syn::Error> {
                                 )));
                             }
                         };
+                        let ctx = std::sync::Arc::clone(&ctx);
                         Box::pin(async move {
                             input
-                                .run()
+                                .run(&ctx)
                                 .await
                                 .map_err(::tools::ToolError::Failed)
                         })
@@ -184,8 +194,9 @@ fn snake_case(name: &str) -> String {
     result
 }
 
-fn requires_approval(input: &DeriveInput) -> Result<bool, syn::Error> {
+fn tool_attrs(input: &DeriveInput) -> Result<(bool, TokenStream2), syn::Error> {
     let mut approval = false;
+    let mut ctx = None;
     for attr in &input.attrs {
         if !attr.path().is_ident("tool") {
             continue;
@@ -194,19 +205,35 @@ fn requires_approval(input: &DeriveInput) -> Result<bool, syn::Error> {
             .parse_args_with(Punctuated::<Meta, Token![,]>::parse_terminated)
             .map_err(|e| syn::Error::new_spanned(attr, e.to_string()))?;
         for meta in metas {
-            if let Meta::Path(ref path) = meta
-                && path.is_ident("approval")
-            {
-                approval = true;
-            } else {
-                return Err(syn::Error::new_spanned(
-                    &meta,
-                    "unknown #[tool(...)] attribute; only `approval` is supported",
-                ));
+            match meta {
+                Meta::Path(path) if path.is_ident("approval") => approval = true,
+                Meta::NameValue(name_value) if name_value.path.is_ident("ctx") => {
+                    if ctx.is_some() {
+                        return Err(syn::Error::new_spanned(
+                            &name_value.path,
+                            "duplicate #[tool(ctx = ...)]",
+                        ));
+                    }
+                    match name_value.value {
+                        Expr::Path(expr_path) => ctx = Some(quote! { #expr_path }),
+                        _ => {
+                            return Err(syn::Error::new_spanned(
+                                &name_value.path,
+                                "`#[tool(ctx = ...)]` expects a type path",
+                            ));
+                        }
+                    }
+                }
+                other => {
+                    return Err(syn::Error::new_spanned(
+                        &other,
+                        "unknown #[tool(...)] attribute; only `approval` and `ctx = Type` are supported",
+                    ));
+                }
             }
         }
     }
-    Ok(approval)
+    Ok((approval, ctx.unwrap_or_else(|| quote! { () })))
 }
 
 fn serde_rename(field: &Field) -> Option<String> {

@@ -16,7 +16,7 @@ pub struct OpenFile {
 }
 
 impl OpenFile {
-    async fn run(self) -> Result<ToolResult, String> {
+    async fn run(self, _ctx: &()) -> Result<ToolResult, String> {
         let file = tokio::fs::File::open(&self.path)
             .await
             .map_err(|e| format!("could not read '{}': {e}", self.path))?;
@@ -70,7 +70,7 @@ pub struct WriteFile {
 }
 
 impl WriteFile {
-    async fn run(self) -> Result<ToolResult, String> {
+    async fn run(self, _ctx: &()) -> Result<ToolResult, String> {
         if let Some(parent) = Path::new(&self.path).parent()
             && !parent.as_os_str().is_empty()
         {
@@ -112,7 +112,7 @@ pub struct DeleteFile {
 }
 
 impl DeleteFile {
-    async fn run(self) -> Result<ToolResult, String> {
+    async fn run(self, _ctx: &()) -> Result<ToolResult, String> {
         tokio::fs::remove_file(&self.path)
             .await
             .map(|()| ToolResult::text(format!("deleted '{}'", self.path)))
@@ -121,7 +121,7 @@ impl DeleteFile {
 }
 
 impl EditFile {
-    async fn run(self) -> Result<ToolResult, String> {
+    async fn run(self, _ctx: &()) -> Result<ToolResult, String> {
         if self.old_string.is_empty() {
             return Err(format!(
                 "could not edit '{}': old_string is empty",

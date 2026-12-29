@@ -121,8 +121,8 @@ impl LlmClient {
         Ok(label)
     }
 
-    pub fn model_names(&self) -> Vec<String> {
-        self.available.clone().unwrap_or_default()
+    pub fn model_names(&self) -> &[String] {
+        self.available.as_deref().unwrap_or(&[])
     }
 
     pub fn set_available(&mut self, models: Vec<String>) {

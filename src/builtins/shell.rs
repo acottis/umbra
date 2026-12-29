@@ -22,7 +22,7 @@ pub struct ShellCommand {
 }
 
 impl ShellCommand {
-    async fn run(self) -> Result<ToolResult, String> {
+    async fn run(self, _ctx: &()) -> Result<ToolResult, String> {
         let mut command = Command::new("sh");
         command
             .arg("-c")

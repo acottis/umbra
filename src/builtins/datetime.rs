@@ -8,7 +8,7 @@ use tools::{Tool, ToolResult};
 pub struct CurrentDateTime {}
 
 impl CurrentDateTime {
-    async fn run(self) -> Result<ToolResult, String> {
+    async fn run(self, _ctx: &()) -> Result<ToolResult, String> {
         Ok(ToolResult::text(
             OffsetDateTime::now_utc()
                 .format(&Rfc3339)

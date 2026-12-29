@@ -7,7 +7,7 @@ mod powershell;
 mod shell;
 
 pub use datetime::CurrentDateTime;
-pub use fetch::Fetch;
+pub use fetch::{Fetch, http_client};
 pub use file::{DeleteFile, EditFile, OpenFile, WriteFile};
 #[cfg(windows)]
 pub use powershell::Powershell;

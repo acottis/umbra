@@ -22,7 +22,7 @@ pub struct Powershell {
 }
 
 impl Powershell {
-    async fn run(self) -> Result<ToolResult, String> {
+    async fn run(self, _ctx: &()) -> Result<ToolResult, String> {
         let mut command = Command::new("powershell");
         command
             .arg("-NoProfile")
