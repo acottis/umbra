@@ -48,6 +48,14 @@ pub enum EffortError {
     Unsupported(&'static str),
 }
 
+#[derive(Default)]
+pub struct ModelInfo {
+    pub model: String,
+    pub available: Option<Vec<String>>,
+    pub efforts: Option<Vec<Effort>>,
+    pub context_window: Option<u32>,
+}
+
 pub struct LlmClient {
     client: Client<OpenAIConfig>,
     http: reqwest::Client,
@@ -57,6 +65,7 @@ pub struct LlmClient {
     effort: Effort,
     supported: Option<Vec<Effort>>,
     context_window: Option<u32>,
+    available: Option<Vec<String>>,
 }
 
 impl LlmClient {
@@ -82,6 +91,7 @@ impl LlmClient {
             effort: Effort::Max,
             supported: None,
             context_window: None,
+            available: None,
         }
     }
 
@@ -111,6 +121,27 @@ impl LlmClient {
         Ok(label)
     }
 
+    pub fn model_names(&self) -> Vec<String> {
+        self.available.clone().unwrap_or_default()
+    }
+
+    pub fn set_available(&mut self, models: Vec<String>) {
+        self.available = Some(models);
+    }
+
+    pub fn set_model(&mut self, name: &str) -> bool {
+        if let Some(available) = &self.available
+            && !available.iter().any(|model| model == name)
+        {
+            return false;
+        }
+        self.model = name.to_string();
+        self.effort = Effort::Max;
+        self.supported = None;
+        self.context_window = None;
+        true
+    }
+
     fn supports(&self, effort: &Effort) -> bool {
         self.supported
             .as_ref()
@@ -129,9 +160,7 @@ impl LlmClient {
         self.context_window = Some(window);
     }
 
-    pub fn fetch_model_info(
-        &self,
-    ) -> impl Future<Output = (Option<Vec<Effort>>, Option<u32>)> + Send + use<> {
+    pub fn fetch_model_info(&self) -> impl Future<Output = ModelInfo> + Send + use<> {
         let request = self
             .http
             .get(format!("{}/models", self.base_url))
@@ -159,27 +188,33 @@ impl LlmClient {
     }
 }
 
-async fn fetch_model_info(
-    request: reqwest::RequestBuilder,
-    model: String,
-) -> (Option<Vec<Effort>>, Option<u32>) {
+async fn fetch_model_info(request: reqwest::RequestBuilder, model: String) -> ModelInfo {
+    let mut info = ModelInfo {
+        model,
+        ..Default::default()
+    };
     let Ok(body) = request.send().await else {
-        return (None, None);
+        return info;
     };
     let Ok(body) = body.json::<Value>().await else {
-        return (None, None);
+        return info;
     };
-    let Some(entry) = body["data"]
-        .as_array()
-        .and_then(|data| data.iter().find(|m| m["id"] == model))
-    else {
-        return (None, None);
+    let Some(data) = body["data"].as_array() else {
+        return info;
     };
-    let context_window = entry["context_length"]
+    let available = data
+        .iter()
+        .filter_map(|m| m["id"].as_str().map(String::from))
+        .collect::<Vec<_>>();
+    info.available = (!available.is_empty()).then_some(available);
+    let Some(entry) = data.iter().find(|m| m["id"] == info.model) else {
+        return info;
+    };
+    info.context_window = entry["context_length"]
         .as_u64()
         .or_else(|| entry["meta"]["n_ctx"].as_u64())
         .and_then(|n| u32::try_from(n).ok());
-    let efforts = entry["reasoning"]["supported_efforts"]
+    info.efforts = entry["reasoning"]["supported_efforts"]
         .as_array()
         .and_then(|listed| {
             let efforts: Vec<Effort> = EFFORT_LEVELS
@@ -189,7 +224,7 @@ async fn fetch_model_info(
                 .collect();
             (!efforts.is_empty()).then_some(efforts)
         });
-    (efforts, context_window)
+    info
 }
 
 async fn run_stream<F>(

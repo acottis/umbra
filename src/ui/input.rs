@@ -17,6 +17,8 @@ pub struct InputBox<'a> {
     pub quit_pending: bool,
     pub rewind: Option<usize>,
     pub has_selection: bool,
+    pub model: &'a str,
+    pub effort: &'a str,
 }
 
 #[derive(Default)]
@@ -31,8 +33,8 @@ impl InputBox<'_> {
         (rows + chips + INPUT_BORDER_ROWS).min(max_height)
     }
 
-    fn block(&self) -> Block<'static> {
-        if self.quit_pending {
+    fn block(&self) -> Block<'_> {
+        let block = if self.quit_pending {
             Block::bordered().title(" (press ctrl+c again to quit) ")
         } else if self.has_selection {
             Block::bordered().title(" (y or right-click: copy, esc: clear) ")
@@ -40,7 +42,8 @@ impl InputBox<'_> {
             Block::bordered().title(" (rewound — Enter to overwrite, Esc to cancel) ")
         } else {
             Block::bordered()
-        }
+        };
+        block.title_top(Line::from(format!(" {} · {} ", self.model, self.effort)).right_aligned())
     }
 }
 

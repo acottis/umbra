@@ -121,11 +121,13 @@ impl App {
                 streaming: tab.chat.is_streaming(),
             })
             .collect();
+        let model_names = self.llm.model_names();
         {
             let tab = &mut self.tabs[active];
             tab.completer.refresh(&tab.input, |source| match source {
                 ArgSource::Skills => tab.skills.names(),
                 ArgSource::Efforts => self.llm.effort_names(),
+                ArgSource::Models => model_names.iter().map(String::as_str).collect(),
             });
         }
         let tabs = TabsBar {
@@ -137,15 +139,18 @@ impl App {
             &mut self.tabs[active],
             &tabs,
             self.quit_pending,
-            self.llm.context_window(),
+            &self.llm,
         );
     }
 
     fn new_tab(&mut self) {
         let id = self.next_id;
         self.next_id += 1;
-        self.tabs
-            .push(Tab::new(id, self.turn_events.sender(), Arc::clone(&self.registry)));
+        self.tabs.push(Tab::new(
+            id,
+            self.turn_events.sender(),
+            Arc::clone(&self.registry),
+        ));
         self.active = self.tabs.len() - 1;
     }
 
@@ -303,19 +308,39 @@ impl App {
                 .active_tab()
                 .chat
                 .notice("usage: /skill <name>".to_string()),
-            Command::Reasoning(name) => self.set_reasoning(name),
+            Command::Effort(name) => self.set_effort(name),
+            Command::Model(name) => self.set_model(name),
         }
     }
 
-    fn set_reasoning(&mut self, name: Option<String>) {
-        let usage = format!("/reasoning <{}>", self.llm.effort_names().join("|"));
+    fn set_model(&mut self, name: Option<String>) {
+        let names = self.llm.model_names();
+        let usage = if names.is_empty() {
+            "/model <name>".to_string()
+        } else {
+            format!("/model <{}>", names.join("|"))
+        };
         let notice = match name {
-            None => format!(
-                "reasoning effort: {}; set with {usage}",
-                self.llm.effort_label()
-            ),
+            None => format!("model: {}; set with {usage}", self.llm.model()),
+            Some(name) => {
+                if self.llm.set_model(&name) {
+                    let active = self.active;
+                    self.tabs[active].turn.load_model_info(&self.llm);
+                    format!("model: {name}; effort reset to max")
+                } else {
+                    format!("unknown model: {name}; use {usage}")
+                }
+            }
+        };
+        self.active_tab().chat.notice(notice);
+    }
+
+    fn set_effort(&mut self, name: Option<String>) {
+        let usage = format!("/effort <{}>", self.llm.effort_names().join("|"));
+        let notice = match name {
+            None => format!("effort: {}; set with {usage}", self.llm.effort_label()),
             Some(name) => match self.llm.set_effort(&name) {
-                Ok(label) => format!("reasoning effort: {label}"),
+                Ok(label) => format!("effort: {label}"),
                 Err(EffortError::Unknown) => format!("unknown level: {name}; use {usage}"),
                 Err(EffortError::Unsupported(label)) => {
                     format!("{} does not support {label}; use {usage}", self.llm.model())

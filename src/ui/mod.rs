@@ -16,20 +16,15 @@ pub use input::{InputBox, InputBoxState};
 pub use popup::Popup;
 pub use tabs::{TabAction, TabInfo, TabsBar};
 
+use crate::client::LlmClient;
 use crate::tab::Tab;
 use ratatui::{
     Frame,
     layout::{Constraint, Layout},
 };
 
-pub fn draw(
-    frame: &mut Frame,
-    tab: &mut Tab,
-    tabs: &TabsBar,
-    quit_pending: bool,
-    context_window: Option<u32>,
-) {
-    let context = match (tab.turn.context_used(), context_window) {
+pub fn draw(frame: &mut Frame, tab: &mut Tab, tabs: &TabsBar, quit_pending: bool, llm: &LlmClient) {
+    let context = match (tab.turn.context_used(), llm.context_window()) {
         (Some(current), Some(max)) => Some((current, max)),
         _ => None,
     };
@@ -44,6 +39,8 @@ pub fn draw(
         quit_pending,
         rewind: tab.rewind,
         has_selection: tab.view.has_selection(),
+        model: llm.model(),
+        effort: llm.effort_label(),
     };
     let inner = frame.area();
     let terminal_height = inner.height.max(3);

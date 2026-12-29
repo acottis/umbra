@@ -3,15 +3,14 @@ use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender, unbounded_channel};
 use tokio::task::JoinHandle;
 
 use crate::chat::{Chat, ToolCall};
-use crate::client::{Effort, LlmClient, StreamEvent};
+use crate::client::{LlmClient, ModelInfo, StreamEvent};
 use tools::{ToolError, ToolFuture, ToolRegistry, ToolResult};
 
 pub enum TurnEvent {
     Stream(StreamEvent),
     StreamEnded(Result<(), String>),
     ToolResults(Vec<(ToolCall, Result<ToolResult, ToolError>)>),
-    SupportedEfforts(Vec<Effort>),
-    ContextWindow(u32),
+    ModelInfo(ModelInfo),
 }
 
 pub struct TaggedEvent {
@@ -41,6 +40,23 @@ impl TurnEvents {
 
     pub fn try_recv(&mut self) -> Option<TaggedEvent> {
         self.rx.try_recv().ok()
+    }
+}
+
+#[derive(Clone)]
+struct TurnHandle {
+    tx: UnboundedSender<TaggedEvent>,
+    id: u64,
+    epoch: u64,
+}
+
+impl TurnHandle {
+    fn send(&self, event: TurnEvent) {
+        let _ = self.tx.send(TaggedEvent {
+            id: self.id,
+            epoch: self.epoch,
+            event,
+        });
     }
 }
 
@@ -87,6 +103,14 @@ impl Turn {
             id,
             tx,
             context_used: None,
+        }
+    }
+
+    fn handle(&self) -> TurnHandle {
+        TurnHandle {
+            tx: self.tx.clone(),
+            id: self.id,
+            epoch: self.epoch,
         }
     }
 
@@ -154,43 +178,21 @@ impl Turn {
 
     pub fn load_model_info(&self, llm: &LlmClient) {
         let fetch = llm.fetch_model_info();
-        let (tx, id, epoch) = (self.tx.clone(), self.id, self.epoch);
+        let handle = self.handle();
         tokio::spawn(async move {
-            let (efforts, context_window) = fetch.await;
-            if let Some(efforts) = efforts {
-                let _ = tx.send(TaggedEvent {
-                    id,
-                    epoch,
-                    event: TurnEvent::SupportedEfforts(efforts),
-                });
-            }
-            if let Some(window) = context_window {
-                let _ = tx.send(TaggedEvent {
-                    id,
-                    epoch,
-                    event: TurnEvent::ContextWindow(window),
-                });
-            }
+            handle.send(TurnEvent::ModelInfo(fetch.await));
         });
     }
 
     pub fn start(&mut self, chat: &mut Chat, llm: &LlmClient, tools: &ToolRegistry) {
         chat.begin_turn();
-        let (tx, id, epoch) = (self.tx.clone(), self.id, self.epoch);
-        let events = tx.clone();
+        let handle = self.handle();
+        let stream = handle.clone();
         let response = llm.stream(chat.messages(), tools.specs(), move |event| {
-            let _ = events.send(TaggedEvent {
-                id,
-                epoch,
-                event: TurnEvent::Stream(event),
-            });
+            stream.send(TurnEvent::Stream(event));
         });
         self.handle = Some(tokio::spawn(async move {
-            let _ = tx.send(TaggedEvent {
-                id,
-                epoch,
-                event: TurnEvent::StreamEnded(response.await),
-            });
+            handle.send(TurnEvent::StreamEnded(response.await));
         }));
     }
 
@@ -214,12 +216,7 @@ impl Turn {
         llm: &mut LlmClient,
         tools: &ToolRegistry,
     ) {
-        if epoch != self.epoch
-            && !matches!(
-                event,
-                TurnEvent::SupportedEfforts(_) | TurnEvent::ContextWindow(_)
-            )
-        {
+        if epoch != self.epoch && !matches!(event, TurnEvent::ModelInfo(_)) {
             return;
         }
         match event {
@@ -250,8 +247,20 @@ impl Turn {
                     self.start(chat, llm, tools);
                 }
             }
-            TurnEvent::SupportedEfforts(efforts) => llm.set_supported(efforts),
-            TurnEvent::ContextWindow(window) => llm.set_context_window(window),
+            TurnEvent::ModelInfo(info) => {
+                if info.model != llm.model() {
+                    return;
+                }
+                if let Some(models) = info.available {
+                    llm.set_available(models);
+                }
+                if let Some(efforts) = info.efforts {
+                    llm.set_supported(efforts);
+                }
+                if let Some(window) = info.context_window {
+                    llm.set_context_window(window);
+                }
+            }
         }
     }
 
@@ -285,18 +294,14 @@ impl Turn {
                 (call, run)
             })
             .collect();
-        let (tx, id, epoch) = (self.tx.clone(), self.id, self.epoch);
+        let handle = self.handle();
         self.handle = Some(tokio::spawn(async move {
             let results = join_all(
                 runs.into_iter()
                     .map(|(call, run)| async move { (call, run.await) }),
             )
             .await;
-            let _ = tx.send(TaggedEvent {
-                id,
-                epoch,
-                event: TurnEvent::ToolResults(results),
-            });
+            handle.send(TurnEvent::ToolResults(results));
         }));
     }
 }
