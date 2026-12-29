@@ -1,10 +1,10 @@
 use crate::command::{ArgSource, SPECS};
 use crate::input::InputEditor;
 
-struct Completion {
+pub struct Completion {
     word_start: usize,
-    matches: Vec<String>,
-    selected: usize,
+    pub matches: Vec<String>,
+    pub selected: usize,
     append_space: bool,
 }
 
@@ -27,52 +27,48 @@ impl Completer {
             self.head = None;
             return;
         }
+        self.dismissed = None;
         if self.head.as_deref() == Some(head) {
             return;
         }
-        let mut next = compute(input, candidates);
-        if self.head.as_deref() == Some(head)
-            && let (Some(next), Some(previous)) = (&mut next, &self.current)
-            && next.matches == previous.matches
-        {
-            next.selected = previous.selected;
-        }
-        self.current = next;
+        self.current = compute(input, candidates);
         self.head = Some(head.to_string());
     }
 
-    pub fn current(&self) -> Option<(&[String], usize)> {
-        self.current
-            .as_ref()
-            .map(|completion| (completion.matches.as_slice(), completion.selected))
+    pub fn current(&self) -> Option<&Completion> {
+        self.current.as_ref()
     }
 
     pub fn dismiss(&mut self, head: &str) {
         self.dismissed = Some(head.to_string());
         self.current = None;
+        self.head = None;
     }
 
-    pub fn cycle(&mut self, delta: isize) -> bool {
+    pub fn cycle(&mut self, delta: isize) {
         let Some(completion) = &mut self.current else {
-            return false;
+            return;
         };
         let len = completion.matches.len() as isize;
         completion.selected = (completion.selected as isize + delta).rem_euclid(len) as usize;
-        true
     }
 
-    pub fn accept(&mut self, input: &mut InputEditor) {
+    pub fn accept(&mut self, input: &mut InputEditor) -> bool {
         let Some(completion) = self.current.take() else {
-            return;
+            return false;
         };
-        input.replace_word(
-            completion.word_start,
-            &completion.matches[completion.selected],
-        );
+        let selected = &completion.matches[completion.selected];
+        let unchanged = !completion.append_space
+            && input.head()[completion.word_start..].eq_ignore_ascii_case(selected);
+        input.replace_word(completion.word_start, selected);
         if completion.append_space {
             input.insert_char(' ');
         }
+        if unchanged {
+            self.dismissed = Some(input.head().to_string());
+        }
         self.head = None;
+        completion.append_space
     }
 }
 
@@ -81,9 +77,12 @@ fn compute<'a>(
     candidates: impl Fn(ArgSource) -> Vec<&'a str>,
 ) -> Option<Completion> {
     let head = input.head();
-    let word_start = input.word_start();
-    let needle = head[word_start..].to_lowercase();
-    let words: Vec<&str> = head[..word_start].split_whitespace().collect();
+    let line_start = head.rfind('\n').map_or(0, |i| i + 1);
+    let line = &head[line_start..];
+    let local_word_start = line.rfind(char::is_whitespace).map_or(0, |i| i + 1);
+    let word_start = line_start + local_word_start;
+    let needle = line[local_word_start..].to_lowercase();
+    let words: Vec<&str> = line[..local_word_start].split_whitespace().collect();
     let command = words.first().copied();
     let mut candidates: Vec<&str> = match command {
         None if !needle.starts_with('/') => return None,
@@ -101,11 +100,14 @@ fn compute<'a>(
         .filter(|candidate| candidate.to_lowercase().starts_with(&needle))
         .map(String::from)
         .collect();
+    if matches.is_empty() {
+        return None;
+    }
     let selected = matches
         .iter()
         .position(|m| m.to_lowercase() == needle)
         .unwrap_or(0);
-    let chosen = matches.get(selected)?;
+    let chosen = &matches[selected];
     let append_space = SPECS
         .iter()
         .find(|spec| spec.name == command.unwrap_or(chosen))

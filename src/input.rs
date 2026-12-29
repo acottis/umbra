@@ -84,10 +84,6 @@ impl InputEditor {
         &self.text[self.cursor..]
     }
 
-    pub fn word_start(&self) -> usize {
-        self.head().rfind(char::is_whitespace).map_or(0, |i| i + 1)
-    }
-
     pub fn move_word_left(&mut self) {
         let head = self.head().trim_end();
         let cut = head.rfind(char::is_whitespace).unwrap_or(0);

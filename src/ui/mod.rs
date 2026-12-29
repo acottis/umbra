@@ -72,8 +72,11 @@ pub fn draw(frame: &mut Frame, tab: &mut Tab, tabs: &TabsBar, quit_pending: bool
             input_area,
         );
     } else {
-        if let Some((items, selected)) = tab.completer.current() {
-            let popup = Popup { items, selected };
+        if let Some(completion) = tab.completer.current() {
+            let popup = Popup {
+                items: &completion.matches,
+                selected: completion.selected,
+            };
             frame.render_widget(&popup, conv_area);
         }
         frame.render_stateful_widget(&input, input_area, &mut tab.input_state);

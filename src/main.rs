@@ -232,7 +232,13 @@ impl App {
             }
             KeyCode::Enter if alt || ctrl || shift => self.active_tab().input.insert_char('\n'),
             KeyCode::Enter => {
-                if let Some(command) = self.tabs[self.active].submit(&self.llm, &self.tools) {
+                let waiting_for_arg = {
+                    let tab = self.active_tab();
+                    tab.completer.accept(&mut tab.input)
+                };
+                if !waiting_for_arg
+                    && let Some(command) = self.tabs[self.active].submit(&self.llm, &self.tools)
+                {
                     self.run_command(command);
                 }
             }
@@ -241,10 +247,13 @@ impl App {
             KeyCode::Up | KeyCode::Down => {
                 let up = key.code == KeyCode::Up;
                 let tab = self.active_tab();
-                let browsing = tab.input.history_mode();
-                if up && (browsing || !(tab.input.move_up() || tab.completer.cycle(-1))) {
-                    tab.input.history_prev();
-                } else if !up && (browsing || !(tab.input.move_down() || tab.completer.cycle(1))) {
+                if tab.completer.current().is_some() {
+                    tab.completer.cycle(if up { -1 } else { 1 });
+                } else if up {
+                    if !tab.input.move_up() {
+                        tab.input.history_prev();
+                    }
+                } else if !tab.input.move_down() {
                     tab.input.history_next();
                 }
             }
