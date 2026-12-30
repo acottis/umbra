@@ -17,7 +17,7 @@ pub fn chip_lines(images: &[Image]) -> Vec<Line<'static>> {
 }
 
 fn chip_text(image: &Image) -> String {
-    format!("🖼 {} ({})", image.mime, human_size(image.data.len()))
+    format!("🖼 {} ({})", image.mime, human_size(image.size))
 }
 
 fn human_size(bytes: usize) -> String {

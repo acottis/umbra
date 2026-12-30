@@ -1,9 +1,26 @@
 use std::borrow::Cow;
 
-pub use async_openai::types::responses::{FunctionToolCall as ToolCall, Role};
+use serde::{Deserialize, Serialize};
+use tools::{ToolError, ToolRegistry, ToolResult, ToolSpec};
 
-use tools::{ToolError, ToolResult};
+#[derive(Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Role {
+    User,
+    Assistant,
+    Developer,
+}
 
+#[derive(Clone, Serialize, Deserialize)]
+pub struct ToolCall {
+    pub arguments: String,
+    pub call_id: String,
+    pub name: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub id: Option<String>,
+}
+
+#[derive(Serialize, Deserialize)]
 pub struct ToolOutput {
     pub call_id: String,
     pub name: String,
@@ -19,24 +36,27 @@ impl ToolOutput {
     }
 }
 
+#[derive(Serialize, Deserialize)]
 pub struct Thinking {
     pub item_id: String,
     pub text: String,
 }
 
-#[derive(Clone)]
+#[derive(Clone, Serialize, Deserialize)]
 pub struct Image {
     pub mime: String,
-    pub data: Vec<u8>,
+    pub size: usize,
     pub data_url: String,
 }
 
+#[derive(Serialize, Deserialize)]
 pub struct ChatMessage {
     pub role: Role,
     pub text: String,
     pub images: Vec<Image>,
 }
 
+#[derive(Serialize, Deserialize)]
 pub enum Message {
     Chat(ChatMessage),
     Thinking(Thinking),
@@ -46,10 +66,43 @@ pub enum Message {
     Error(String),
 }
 
+pub struct Tools {
+    enabled: bool,
+}
+
+impl Default for Tools {
+    fn default() -> Self {
+        Self { enabled: true }
+    }
+}
+
+impl Tools {
+    pub fn toggle(&mut self) {
+        self.enabled = !self.enabled;
+    }
+
+    pub fn label(&self) -> &'static str {
+        if self.enabled { "agent" } else { "ask" }
+    }
+
+    pub fn specs<'a>(&self, registry: &'a ToolRegistry) -> &'a [ToolSpec] {
+        if self.enabled { registry.specs() } else { &[] }
+    }
+
+    pub fn instruction(&self) -> &'static str {
+        if self.enabled {
+            "Tools are available."
+        } else {
+            "Tools have been disabled, check the active tool list before trying to call any."
+        }
+    }
+}
+
 #[derive(Default)]
 pub struct Chat {
     messages: Vec<Message>,
     streaming: bool,
+    pub tools: Tools,
 }
 
 impl Chat {

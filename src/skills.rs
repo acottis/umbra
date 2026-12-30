@@ -5,6 +5,8 @@ use std::path::{Path, PathBuf};
 
 use serde::Deserialize;
 
+use crate::paths::home_dir;
+
 const CLIENT_DIRS: [&str; 3] = [".agents", ".umbra", ".claude"];
 
 #[derive(Deserialize)]
@@ -111,18 +113,6 @@ fn skills_roots() -> Vec<PathBuf> {
         }
     }
     roots
-}
-
-#[cfg(windows)]
-fn home_dir() -> Option<PathBuf> {
-    std::env::var_os("USERPROFILE")
-        .or_else(|| std::env::var_os("HOME"))
-        .map(PathBuf::from)
-}
-
-#[cfg(not(windows))]
-fn home_dir() -> Option<PathBuf> {
-    std::env::var_os("HOME").map(PathBuf::from)
 }
 
 /// Lists directory entries in a stable order: read_dir order is arbitrary,

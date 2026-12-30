@@ -1,22 +1,21 @@
 use std::time::Duration;
 
-use crate::chat::{ChatMessage, Message, ToolCall};
-use async_openai::{
-    Client,
-    config::OpenAIConfig,
-    error::OpenAIError,
-    types::responses::{
-        CreateResponse, CreateResponseArgs, EasyInputContent, EasyInputMessage, FunctionCallOutput,
-        FunctionCallOutputItemParam, FunctionTool, InputContent, InputImageContent, InputItem,
-        InputParam, InputTextContent, Item, OutputItem, ReasoningItem, ResponseStreamEvent,
-        SummaryPart, SummaryTextContent, Tool,
-    },
-};
-use futures::StreamExt;
-use serde_json::Value;
+use crate::chat::{ChatMessage, Message, ToolCall, ToolOutput};
+use crate::paths::home_dir;
+use serde::Deserialize;
+use serde_json::{Value, json};
 use tools::ToolSpec;
 
-pub use async_openai::types::responses::ReasoningEffort as Effort;
+#[derive(Clone, Copy, PartialEq)]
+pub enum Effort {
+    None,
+    Minimal,
+    Low,
+    Medium,
+    High,
+    Xhigh,
+    Max,
+}
 
 const EFFORT_LEVELS: [(&str, Effort); 7] = [
     ("none", Effort::None),
@@ -29,11 +28,10 @@ const EFFORT_LEVELS: [(&str, Effort); 7] = [
 ];
 
 fn parse_effort(name: &str) -> Option<Effort> {
-    let name = name.to_ascii_lowercase();
     EFFORT_LEVELS
         .iter()
-        .find(|(n, _)| *n == name)
-        .map(|(_, e)| e.clone())
+        .find(|(n, _)| n.eq_ignore_ascii_case(name))
+        .map(|(_, e)| *e)
 }
 
 fn label_of(effort: &Effort) -> &'static str {
@@ -57,58 +55,126 @@ pub struct ModelInfo {
 }
 
 pub struct LlmClient {
-    client: Client<OpenAIConfig>,
     http: reqwest::Client,
     base_url: String,
-    api_key: String,
-    model: String,
-    effort: Effort,
-    supported: Option<Vec<Effort>>,
-    context_window: Option<u32>,
+    api_key: Option<String>,
+    default_model: String,
     available: Option<Vec<String>>,
     system_prompt: Option<String>,
 }
 
 impl LlmClient {
     pub fn from_env() -> Self {
-        let var = |name, default: &str| std::env::var(name).unwrap_or_else(|_| default.into());
-        let base_url = var("ANTHROPIC_BASE_URL", "http://localhost:8080");
-        let base_url = base_url.trim_end_matches('/');
-        let base_url = format!("{}/v1", base_url.strip_suffix("/v1").unwrap_or(base_url));
-        let api_key = var("ANTHROPIC_AUTH_TOKEN", "local");
-        let http = reqwest::Client::new();
-        let client = Client::build(
-            http.clone(),
-            OpenAIConfig::new()
-                .with_api_key(api_key.clone())
-                .with_api_base(base_url.clone()),
+        let base_url = std::env::var("ANTHROPIC_BASE_URL")
+            .unwrap_or_else(|_| "http://localhost:8080".to_string());
+        let base_url = format!(
+            "{}/v1",
+            base_url.trim_end_matches('/').trim_end_matches("/v1")
         );
-        let system_prompt = std::env::var_os("USERPROFILE")
-            .or_else(|| std::env::var_os("HOME"))
-            .and_then(|home| {
-                std::fs::read_to_string(
-                    std::path::Path::new(&home).join(".umbra").join("system.md"),
-                )
-                .ok()
-            })
+        let api_key = std::env::var("ANTHROPIC_AUTH_TOKEN").ok();
+        let system_prompt = home_dir()
+            .and_then(|home| std::fs::read_to_string(home.join(".umbra").join("system.md")).ok())
             .map(|prompt| prompt.trim().to_string())
             .filter(|prompt| !prompt.is_empty());
         Self {
-            client,
-            http,
+            http: reqwest::Client::new(),
             base_url,
             api_key,
-            model: var("ANTHROPIC_MODEL", "qwen4-nvfp4"),
-            effort: Effort::Max,
-            supported: None,
-            context_window: None,
+            default_model: std::env::var("ANTHROPIC_MODEL")
+                .unwrap_or_else(|_| "qwen4-nvfp4".to_string()),
             available: None,
             system_prompt,
         }
     }
 
-    pub fn model(&self) -> &str {
-        &self.model
+    pub fn default_model(&self) -> Model {
+        Model::new(self.default_model.clone())
+    }
+
+    pub fn model_names(&self) -> &[String] {
+        self.available.as_deref().unwrap_or(&[])
+    }
+
+    pub fn set_available(&mut self, models: Vec<String>) {
+        self.available = Some(models);
+    }
+
+    pub fn has_model(&self, name: &str) -> bool {
+        self.available
+            .as_ref()
+            .is_none_or(|available| available.iter().any(|model| model == name))
+    }
+
+    fn request(&self, method: reqwest::Method, path: &str) -> reqwest::RequestBuilder {
+        let request = self
+            .http
+            .request(method, format!("{}{path}", self.base_url));
+        match &self.api_key {
+            Some(api_key) => request.bearer_auth(api_key),
+            None => request,
+        }
+    }
+
+    pub fn fetch_model_info(
+        &self,
+        model: &Model,
+    ) -> impl Future<Output = ModelInfo> + Send + use<> {
+        let request = self
+            .request(reqwest::Method::GET, "/models")
+            .timeout(Duration::from_secs(5));
+        fetch_model_info(request, model.name.clone())
+    }
+
+    pub fn stream<F>(
+        &self,
+        model: &Model,
+        messages: &[Message],
+        tools: &[ToolSpec],
+        instruction: &str,
+        emit: F,
+    ) -> impl Future<Output = Result<(), String>> + Send + use<F>
+    where
+        F: Fn(StreamEvent) + Send + 'static,
+    {
+        let mut body = json!({
+            "model": model.name,
+            "input": messages.iter().filter_map(input_item).collect::<Vec<_>>(),
+            "tools": tools.iter().map(provider_tool).collect::<Vec<_>>(),
+            "reasoning": { "effort": model.effort_label() },
+            "stream": true,
+        });
+        body["instructions"] = match &self.system_prompt {
+            Some(prompt) => json!(format!("{prompt}\n\n{instruction}")),
+            None => json!(instruction),
+        };
+        run_stream(
+            self.request(reqwest::Method::POST, "/responses")
+                .json(&body),
+            emit,
+        )
+    }
+}
+
+#[derive(Clone)]
+pub struct Model {
+    name: String,
+    effort: Effort,
+    supported: Option<Vec<Effort>>,
+    context_window: Option<u32>,
+}
+
+impl Model {
+    pub fn new(name: String) -> Self {
+        Self {
+            name,
+            effort: Effort::Max,
+            supported: None,
+            context_window: None,
+        }
+    }
+
+    pub fn name(&self) -> &str {
+        &self.name
     }
 
     pub fn effort_label(&self) -> &'static str {
@@ -133,73 +199,26 @@ impl LlmClient {
         Ok(label)
     }
 
-    pub fn model_names(&self) -> &[String] {
-        self.available.as_deref().unwrap_or(&[])
-    }
-
-    pub fn set_available(&mut self, models: Vec<String>) {
-        self.available = Some(models);
-    }
-
-    pub fn set_model(&mut self, name: &str) -> bool {
-        if let Some(available) = &self.available
-            && !available.iter().any(|model| model == name)
-        {
-            return false;
-        }
-        self.model = name.to_string();
-        self.effort = Effort::Max;
-        self.supported = None;
-        self.context_window = None;
-        true
-    }
-
     fn supports(&self, effort: &Effort) -> bool {
         self.supported
             .as_ref()
             .is_none_or(|supported| supported.contains(effort))
     }
 
-    pub fn set_supported(&mut self, efforts: Vec<Effort>) {
-        self.supported = Some(efforts);
-    }
-
     pub fn context_window(&self) -> Option<u32> {
         self.context_window
     }
 
-    pub fn set_context_window(&mut self, window: u32) {
-        self.context_window = Some(window);
-    }
-
-    pub fn fetch_model_info(&self) -> impl Future<Output = ModelInfo> + Send + use<> {
-        let request = self
-            .http
-            .get(format!("{}/models", self.base_url))
-            .bearer_auth(&self.api_key)
-            .timeout(Duration::from_secs(5));
-        fetch_model_info(request, self.model.clone())
-    }
-
-    pub fn stream<F>(
-        &self,
-        messages: &[Message],
-        tools: &[ToolSpec],
-        emit: F,
-    ) -> impl Future<Output = Result<(), String>> + Send + use<F>
-    where
-        F: Fn(StreamEvent) + Send + 'static,
-    {
-        let mut request = CreateResponseArgs::default();
-        request
-            .model(self.model.clone())
-            .input(build_input(messages))
-            .tools(tools.iter().map(provider_tool).collect::<Vec<_>>())
-            .reasoning(self.effort.clone());
-        if let Some(prompt) = &self.system_prompt {
-            request.instructions(prompt.clone());
+    pub fn apply_info(&mut self, info: ModelInfo) {
+        if info.model != self.name {
+            return;
         }
-        run_stream(self.client.clone(), request.build(), emit)
+        if let Some(efforts) = info.efforts {
+            self.supported = Some(efforts);
+        }
+        if let Some(window) = info.context_window {
+            self.context_window = Some(window);
+        }
     }
 }
 
@@ -208,13 +227,7 @@ async fn fetch_model_info(request: reqwest::RequestBuilder, model: String) -> Mo
         model,
         ..Default::default()
     };
-    let Ok(body) = request.send().await else {
-        return info;
-    };
-    let Ok(body) = body.json::<Value>().await else {
-        return info;
-    };
-    let Some(data) = body["data"].as_array() else {
+    let Some(data) = list_models(request).await else {
         return info;
     };
     let available = data
@@ -231,64 +244,130 @@ async fn fetch_model_info(request: reqwest::RequestBuilder, model: String) -> Mo
         .and_then(|n| u32::try_from(n).ok());
     info.efforts = entry["reasoning"]["supported_efforts"]
         .as_array()
-        .and_then(|listed| {
-            let efforts: Vec<Effort> = EFFORT_LEVELS
+        .map(|listed| {
+            listed
                 .iter()
-                .filter(|(name, _)| listed.iter().any(|v| v == name))
-                .map(|(_, effort)| effort.clone())
-                .collect();
-            (!efforts.is_empty()).then_some(efforts)
-        });
+                .filter_map(Value::as_str)
+                .filter_map(parse_effort)
+                .collect::<Vec<_>>()
+        })
+        .filter(|efforts| !efforts.is_empty());
     info
 }
 
-async fn run_stream<F>(
-    client: Client<OpenAIConfig>,
-    request: Result<CreateResponse, OpenAIError>,
-    emit: F,
-) -> Result<(), String>
+async fn list_models(request: reqwest::RequestBuilder) -> Option<Vec<Value>> {
+    let response = request.send().await.ok()?.error_for_status().ok()?;
+    match response.json::<Value>().await.ok()?["data"].take() {
+        Value::Array(data) => Some(data),
+        _ => None,
+    }
+}
+
+async fn run_stream<F>(request: reqwest::RequestBuilder, emit: F) -> Result<(), String>
 where
     F: Fn(StreamEvent) + Send + 'static,
 {
-    let request = request.map_err(|e| e.to_string())?;
-    let mut stream = client
-        .responses()
-        .create_stream(request)
-        .await
-        .map_err(|e| e.to_string())?;
-    while let Some(event) = stream.next().await {
-        match event.map_err(|e| e.to_string())? {
-            ResponseStreamEvent::ResponseOutputTextDelta(d) => emit(StreamEvent::Delta(d.delta)),
-            ResponseStreamEvent::ResponseReasoningTextDelta(d) => {
-                emit(StreamEvent::ReasoningDelta {
-                    item_id: d.item_id,
-                    text: d.delta,
-                })
+    let mut response = request.send().await.map_err(|e| e.to_string())?;
+    let status = response.status();
+    if !status.is_success() {
+        let body = response.text().await.unwrap_or_default();
+        return Err(format!("{status}: {body}"));
+    }
+    let mut buffer = Vec::new();
+    while let Some(chunk) = response.chunk().await.map_err(|e| e.to_string())? {
+        buffer.extend_from_slice(&chunk);
+        while let Some(end) = buffer.iter().position(|b| *b == b'\n') {
+            let line: Vec<u8> = buffer.drain(..=end).collect();
+            let Some(data) = line.strip_prefix(b"data:") else {
+                continue;
+            };
+            if let Ok(value) = serde_json::from_slice::<Value>(data) {
+                let event = Event::deserialize(value).map_err(|e| {
+                    format!(
+                        "bad stream event: {e}: {}",
+                        String::from_utf8_lossy(data).trim()
+                    )
+                })?;
+                on_event(event, &emit)?;
             }
-            ResponseStreamEvent::ResponseReasoningSummaryTextDelta(d) => {
-                emit(StreamEvent::ReasoningDelta {
-                    item_id: d.item_id,
-                    text: d.delta,
-                })
-            }
-            ResponseStreamEvent::ResponseOutputItemDone(done) => {
-                if let OutputItem::FunctionCall(call) = done.item {
-                    emit(StreamEvent::ToolCall(call));
-                }
-            }
-            ResponseStreamEvent::ResponseCompleted(done) => {
-                if let Some(usage) = done.response.usage {
-                    emit(StreamEvent::Usage(usage.input_tokens));
-                }
-            }
-            ResponseStreamEvent::ResponseFailed(failed) => {
-                return Err(failed.response.error.map_or_else(
-                    || "model error".to_string(),
-                    |e| format!("model error: {}", e.message),
-                ));
-            }
-            _ => {}
         }
+    }
+    Ok(())
+}
+
+#[derive(Deserialize)]
+#[serde(tag = "type")]
+enum Event {
+    #[serde(rename = "response.output_text.delta")]
+    TextDelta { delta: String },
+    #[serde(
+        rename = "response.reasoning_text.delta",
+        alias = "response.reasoning_summary_text.delta"
+    )]
+    ReasoningDelta { item_id: String, delta: String },
+    #[serde(rename = "response.output_item.done")]
+    ItemDone { item: Item },
+    #[serde(rename = "response.completed")]
+    Completed { response: Completed },
+    #[serde(rename = "response.failed")]
+    Failed { response: Failed },
+    #[serde(rename = "error")]
+    Error { message: String },
+    #[serde(other)]
+    Other,
+}
+
+#[derive(Deserialize)]
+#[serde(tag = "type", rename_all = "snake_case")]
+enum Item {
+    FunctionCall(ToolCall),
+    #[serde(other)]
+    Other,
+}
+
+#[derive(Deserialize)]
+struct Completed {
+    usage: Option<Usage>,
+}
+
+#[derive(Deserialize)]
+struct Usage {
+    input_tokens: u32,
+}
+
+#[derive(Deserialize)]
+struct Failed {
+    error: Option<ApiError>,
+}
+
+#[derive(Deserialize)]
+struct ApiError {
+    message: String,
+}
+
+fn on_event(event: Event, emit: &impl Fn(StreamEvent)) -> Result<(), String> {
+    match event {
+        Event::TextDelta { delta } => emit(StreamEvent::Delta(delta)),
+        Event::ReasoningDelta { item_id, delta } => emit(StreamEvent::ReasoningDelta {
+            item_id,
+            text: delta,
+        }),
+        Event::ItemDone {
+            item: Item::FunctionCall(call),
+        } => emit(StreamEvent::ToolCall(call)),
+        Event::Completed { response } => {
+            if let Some(usage) = response.usage {
+                emit(StreamEvent::Usage(usage.input_tokens));
+            }
+        }
+        Event::Failed { response } => {
+            return Err(match response.error {
+                Some(error) => format!("model error: {}", error.message),
+                None => "model error".to_string(),
+            });
+        }
+        Event::Error { message } => return Err(format!("model error: {message}")),
+        Event::ItemDone { item: Item::Other } | Event::Other => {}
     }
     Ok(())
 }
@@ -300,85 +379,70 @@ pub enum StreamEvent {
     Usage(u32),
 }
 
-fn provider_tool(spec: &ToolSpec) -> Tool {
-    Tool::Function(FunctionTool {
-        name: spec.name.to_string(),
-        description: spec.description.map(String::from),
-        parameters: Some(spec.parameters.clone()),
-        strict: Some(false),
-        ..Default::default()
+fn provider_tool(spec: &ToolSpec) -> Value {
+    json!({
+        "type": "function",
+        "name": spec.name,
+        "description": spec.description,
+        "parameters": spec.parameters,
+        "strict": false,
     })
 }
 
-fn content(m: &ChatMessage) -> EasyInputContent {
-    if m.images.is_empty() {
-        return EasyInputContent::Text(m.text.clone());
-    }
-    let mut parts: Vec<InputContent> = m
-        .images
-        .iter()
-        .map(|image| {
-            InputContent::InputImage(InputImageContent {
-                image_url: Some(image.data_url.clone()),
-                ..Default::default()
-            })
-        })
-        .collect();
-    if !m.text.is_empty() {
-        parts.push(InputContent::InputText(InputTextContent {
-            text: m.text.clone(),
-            ..Default::default()
-        }));
-    }
-    EasyInputContent::ContentList(parts)
+fn text_part(text: &str) -> Value {
+    json!({ "type": "input_text", "text": text })
 }
 
-fn build_input(messages: &[Message]) -> InputParam {
-    let item = |m: &Message| {
-        Some(match m {
-            Message::Chat(m) if m.text.is_empty() && m.images.is_empty() => return None,
-            Message::Notice(_) | Message::Error(_) => return None,
-            Message::Chat(m) => InputItem::EasyMessage(EasyInputMessage {
-                role: m.role,
-                content: content(m),
-                ..Default::default()
-            }),
-            Message::Thinking(t) => InputItem::Item(Item::Reasoning(ReasoningItem {
-                id: Some(t.item_id.clone()),
-                summary: vec![SummaryPart::SummaryText(SummaryTextContent {
-                    text: t.text.clone(),
-                })],
-                ..Default::default()
-            })),
-            Message::ToolCall(call) => InputItem::Item(Item::FunctionCall(call.clone())),
-            Message::ToolOutput(out) => {
-                let output = match &out.output {
-                    Ok(result) if !result.images.is_empty() => {
-                        let mut parts = vec![InputContent::InputText(InputTextContent {
-                            text: result.text.clone(),
-                            ..Default::default()
-                        })];
-                        parts.extend(result.images.iter().map(|data_url| {
-                            InputContent::InputImage(InputImageContent {
-                                image_url: Some(data_url.clone()),
-                                ..Default::default()
-                            })
-                        }));
-                        FunctionCallOutput::Content(parts)
-                    }
-                    _ => FunctionCallOutput::Text(out.text().into_owned()),
-                };
-                InputItem::Item(Item::FunctionCallOutput(FunctionCallOutputItemParam {
-                    call_id: Some(out.call_id.clone()),
-                    output,
-                    id: None,
-                    status: None,
-                    name: Some(out.name.clone()),
-                    namespace: None,
-                    caller: None,
-                }))
-            }
-        })
-    };
-    InputParam::Items(messages.iter().filter_map(item).collect())
+fn image_part(data_url: &str) -> Value {
+    json!({ "type": "input_image", "detail": "auto", "image_url": data_url })
+}
+
+fn content(m: &ChatMessage) -> Value {
+    if m.images.is_empty() {
+        return json!(m.text);
+    }
+    let mut parts: Vec<_> = m.images.iter().map(|i| image_part(&i.data_url)).collect();
+    if !m.text.is_empty() {
+        parts.push(text_part(&m.text));
+    }
+    json!(parts)
+}
+
+fn tool_output(out: &ToolOutput) -> Value {
+    match &out.output {
+        Ok(result) if !result.images.is_empty() => {
+            let mut parts = vec![text_part(&result.text)];
+            parts.extend(result.images.iter().map(|url| image_part(url)));
+            json!(parts)
+        }
+        _ => json!(out.text()),
+    }
+}
+
+fn input_item(m: &Message) -> Option<Value> {
+    Some(match m {
+        Message::Notice(_) | Message::Error(_) => return None,
+        Message::Chat(m) if m.text.is_empty() && m.images.is_empty() => return None,
+        Message::Chat(m) => json!({
+            "type": "message",
+            "role": m.role,
+            "content": content(m),
+        }),
+        Message::Thinking(t) => json!({
+            "type": "reasoning",
+            "id": t.item_id,
+            "summary": [{ "type": "summary_text", "text": t.text }],
+        }),
+        Message::ToolCall(call) => {
+            let mut item = json!(call);
+            item["type"] = json!("function_call");
+            item
+        }
+        Message::ToolOutput(out) => json!({
+            "type": "function_call_output",
+            "call_id": out.call_id,
+            "name": out.name,
+            "output": tool_output(out),
+        }),
+    })
 }

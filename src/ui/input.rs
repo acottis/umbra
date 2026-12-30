@@ -17,6 +17,7 @@ pub struct InputBox<'a> {
     pub quit_pending: bool,
     pub rewind: Option<usize>,
     pub has_selection: bool,
+    pub mode: &'a str,
     pub model: &'a str,
     pub effort: &'a str,
 }
@@ -43,7 +44,13 @@ impl InputBox<'_> {
         } else {
             Block::bordered()
         };
-        block.title_top(Line::from(format!(" {} · {} ", self.model, self.effort)).right_aligned())
+        block.title_top(
+            Line::from(format!(
+                " {} · {} · {} ",
+                self.mode, self.model, self.effort
+            ))
+            .right_aligned(),
+        )
     }
 }
 

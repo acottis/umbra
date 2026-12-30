@@ -1,36 +1,42 @@
 mod approval;
 mod chips;
-mod completion;
 mod context;
 mod conversation;
+mod highlight;
 mod input;
 mod popup;
 mod tabs;
 
 pub use approval::ApprovalBar;
 pub use chips::chip_lines;
-pub use completion::Completer;
 pub use context::ContextUsage;
 pub use conversation::{Conversation, ConversationView};
+pub use highlight::{Highlighter, MarkdownState};
 pub use input::{InputBox, InputBoxState};
 pub use popup::Popup;
-pub use tabs::{TabAction, TabInfo, TabsBar};
+pub use tabs::{TabAction, TabInfo, TabsBar, tab_action};
 
-use crate::client::LlmClient;
 use crate::tab::Tab;
 use ratatui::{
     Frame,
     layout::{Constraint, Layout},
 };
 
-pub fn draw(frame: &mut Frame, tab: &mut Tab, tabs: &TabsBar, quit_pending: bool, llm: &LlmClient) {
-    let context = match (tab.turn.context_used(), llm.context_window()) {
+pub fn draw(
+    frame: &mut Frame,
+    tab: &mut Tab,
+    tabs: &TabsBar,
+    quit_pending: bool,
+    highlighter: &Highlighter,
+) {
+    let context = match (tab.turn.context_used(), tab.model.context_window()) {
         (Some(current), Some(max)) => Some((current, max)),
         _ => None,
     };
     let conversation = Conversation {
         messages: tab.chat.messages(),
         rewind: tab.rewind,
+        highlighter,
     };
     let input = InputBox {
         text: tab.input.text(),
@@ -39,18 +45,20 @@ pub fn draw(frame: &mut Frame, tab: &mut Tab, tabs: &TabsBar, quit_pending: bool
         quit_pending,
         rewind: tab.rewind,
         has_selection: tab.view.has_selection(),
-        model: llm.model(),
-        effort: llm.effort_label(),
+        mode: tab.chat.tools.label(),
+        model: tab.model.name(),
+        effort: tab.model.effort_label(),
     };
     let inner = frame.area();
     let terminal_height = inner.height.max(3);
     let awaiting = tab.turn.awaiting_approval();
+    let approval = ApprovalBar {
+        calls: tab.turn.approval_pending(),
+        selected: tab.turn.approval_selected(),
+        highlighter,
+    };
     let input_height = if awaiting {
-        ApprovalBar {
-            calls: tab.turn.approval_pending(),
-            selected: tab.turn.approval_selected(),
-        }
-        .height(inner.width.saturating_sub(2), terminal_height)
+        approval.height(inner.width.saturating_sub(2), terminal_height)
     } else {
         input.height(inner.width.saturating_sub(2) as usize, terminal_height)
     };
@@ -64,13 +72,7 @@ pub fn draw(frame: &mut Frame, tab: &mut Tab, tabs: &TabsBar, quit_pending: bool
     frame.render_stateful_widget(&conversation, conv_area, &mut tab.view);
     if awaiting {
         tab.input_state.cursor = None;
-        frame.render_widget(
-            &ApprovalBar {
-                calls: tab.turn.approval_pending(),
-                selected: tab.turn.approval_selected(),
-            },
-            input_area,
-        );
+        frame.render_widget(&approval, input_area);
     } else {
         if let Some(completion) = tab.completer.current() {
             let popup = Popup {

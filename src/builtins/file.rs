@@ -2,10 +2,10 @@ use std::path::Path;
 
 use serde::Deserialize;
 use tokio::io::{AsyncBufReadExt, BufReader};
-use tools::{Tool, ToolResult};
+use tools::{Tool, ToolResult, ToolSchema};
 
 /// Open a file when given a full path and return a window of its lines. Lines longer than 2000 characters are truncated.
-#[derive(Deserialize, Tool)]
+#[derive(Deserialize, ToolSchema)]
 pub struct OpenFile {
     /// Full path of the file to open.
     path: String,
@@ -15,7 +15,9 @@ pub struct OpenFile {
     limit: Option<usize>,
 }
 
-impl OpenFile {
+impl Tool for OpenFile {
+    type Ctx = ();
+
     async fn run(self, _ctx: &()) -> Result<ToolResult, String> {
         let file = tokio::fs::File::open(&self.path)
             .await
@@ -60,7 +62,7 @@ impl OpenFile {
 }
 
 /// Create a file, or replace the whole contents of an existing one. Missing parent directories are created.
-#[derive(Deserialize, Tool)]
+#[derive(Deserialize, ToolSchema)]
 #[tool(approval)]
 pub struct WriteFile {
     /// Full path of the file to write.
@@ -69,7 +71,9 @@ pub struct WriteFile {
     content: String,
 }
 
-impl WriteFile {
+impl Tool for WriteFile {
+    type Ctx = ();
+
     async fn run(self, _ctx: &()) -> Result<ToolResult, String> {
         if let Some(parent) = Path::new(&self.path).parent()
             && !parent.as_os_str().is_empty()
@@ -92,7 +96,7 @@ impl WriteFile {
 }
 
 /// Replace one exact occurrence of old_string with new_string in an existing file. Fails unless old_string matches exactly once.
-#[derive(Deserialize, Tool)]
+#[derive(Deserialize, ToolSchema)]
 #[tool(approval)]
 pub struct EditFile {
     /// Full path of the file to edit.
@@ -104,14 +108,16 @@ pub struct EditFile {
 }
 
 /// Delete a file. Fails if the path is a directory or does not exist.
-#[derive(Deserialize, Tool)]
+#[derive(Deserialize, ToolSchema)]
 #[tool(approval)]
 pub struct DeleteFile {
     /// Full path of the file to delete.
     path: String,
 }
 
-impl DeleteFile {
+impl Tool for DeleteFile {
+    type Ctx = ();
+
     async fn run(self, _ctx: &()) -> Result<ToolResult, String> {
         tokio::fs::remove_file(&self.path)
             .await
@@ -120,7 +126,9 @@ impl DeleteFile {
     }
 }
 
-impl EditFile {
+impl Tool for EditFile {
+    type Ctx = ();
+
     async fn run(self, _ctx: &()) -> Result<ToolResult, String> {
         if self.old_string.is_empty() {
             return Err(format!(

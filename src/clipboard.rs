@@ -19,7 +19,7 @@ pub fn image() -> Option<Image> {
     let data_url = format!("data:image/png;base64,{}", STANDARD.encode(&data));
     Some(Image {
         mime: "image/png".to_string(),
-        data,
+        size: data.len(),
         data_url,
     })
 }

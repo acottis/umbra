@@ -3,7 +3,7 @@ use ratatui::{
     layout::Rect,
     style::{Color, Style},
     text::Line,
-    widgets::{Block, Paragraph, Widget},
+    widgets::{Block, Clear, Paragraph, Widget},
 };
 use unicode_width::UnicodeWidthStr;
 
@@ -49,6 +49,7 @@ impl Widget for &Popup<'_> {
                 Line::styled(format!(" {m} "), style)
             })
             .collect();
+        Clear.render(popup_area, buf);
         Paragraph::new(lines)
             .block(Block::bordered())
             .render(popup_area, buf);

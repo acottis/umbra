@@ -3,7 +3,7 @@ use std::collections::HashSet;
 use std::io;
 
 use crate::chat::{Message, Role};
-use crate::ui::chip_lines;
+use crate::ui::{Highlighter, MarkdownState, chip_lines};
 use crossterm::clipboard::CopyToClipboard;
 use crossterm::event::{KeyCode, KeyEvent, MouseButton, MouseEvent, MouseEventKind};
 use crossterm::execute;
@@ -41,7 +41,14 @@ fn source_text(msg: &Message) -> Cow<'_, str> {
     }
 }
 
-fn message_lines(msg: &Message, expanded: bool, from: usize, dimmed: bool) -> Vec<Line<'static>> {
+fn message_lines(
+    msg: &Message,
+    expanded: bool,
+    from: usize,
+    dimmed: bool,
+    highlighter: &Highlighter,
+    state: &mut MarkdownState,
+) -> Vec<Line<'static>> {
     let plain = Style::default();
     let dim = plain.fg(Color::DarkGray);
     let tool = plain.fg(Color::Magenta).bold();
@@ -110,10 +117,15 @@ fn message_lines(msg: &Message, expanded: bool, from: usize, dimmed: bool) -> Ve
     } else {
         (label_style, body_style)
     };
-    let mut lines: Vec<Line> = body[from..]
-        .split('\n')
-        .map(|row| Line::from(bold_spans(row, body_style)))
-        .collect();
+    let markdown = !dimmed && matches!(msg, Message::Chat(m) if m.role != Role::Developer);
+    let mut lines: Vec<Line> = if markdown {
+        highlighter.markdown_lines(state, &body[from..])
+    } else {
+        body[from..]
+            .split('\n')
+            .map(|row| Line::from(bold_spans(row, body_style)))
+            .collect()
+    };
     if from == 0 {
         lines[0].spans.insert(0, Span::styled(label, label_style));
         if let Message::Chat(m) = msg
@@ -162,6 +174,7 @@ fn bold_spans(text: &str, style: Style) -> Vec<Span<'static>> {
 pub struct ConversationView {
     layout: Vec<Vec<(Line<'static>, usize)>>,
     tail_text: String,
+    tail_state: Option<MarkdownState>,
     width: u16,
     expanded: HashSet<usize>,
     scroll: u16,
@@ -183,7 +196,7 @@ impl StatefulWidget for &Conversation<'_> {
 
     fn render(self, area: Rect, buf: &mut Buffer, state: &mut Self::State) {
         state.area = area;
-        state.sync(self.messages, area.width, self.rewind);
+        state.sync(self.messages, area.width, self.rewind, self.highlighter);
         state.clamp_scroll(area.height);
         if let Some(index) = state.scroll_to.take() {
             let offset: usize = state
@@ -322,7 +335,12 @@ impl ConversationView {
         }
     }
 
-    pub fn on_mouse(&mut self, mouse: MouseEvent, messages: &[Message]) -> bool {
+    pub fn on_mouse(
+        &mut self,
+        mouse: MouseEvent,
+        messages: &[Message],
+        highlighter: &Highlighter,
+    ) -> bool {
         let over = self.area.contains(Position::new(mouse.column, mouse.row));
         let pos = self.position(mouse.column, mouse.row);
         match mouse.kind {
@@ -345,7 +363,7 @@ impl ConversationView {
             MouseEventKind::Up(MouseButton::Left) => {
                 if self.dragging && !self.dragged {
                     self.selection = None;
-                    self.toggle_at(pos.y, messages);
+                    self.toggle_at(pos.y, messages, highlighter);
                 }
                 self.dragging = false;
             }
@@ -368,7 +386,7 @@ impl ConversationView {
         )
     }
 
-    fn toggle_at(&mut self, y: u16, messages: &[Message]) {
+    fn toggle_at(&mut self, y: u16, messages: &[Message], highlighter: &Highlighter) {
         let row = y as usize + self.scroll as usize;
         let mut end = 0;
         let hit = self.layout.iter().position(|lines| {
@@ -386,7 +404,13 @@ impl ConversationView {
             self.expanded.insert(index);
         }
         let stale_rows: usize = self.layout[index].iter().map(|(_, rows)| rows).sum();
-        self.layout[index] = self.layout_message(msg, index, 0);
+        self.layout[index] = self.layout_message(
+            msg,
+            index,
+            0,
+            highlighter,
+            &mut highlighter.markdown_state(),
+        );
         let new_rows: usize = self.layout[index].iter().map(|(_, rows)| rows).sum();
         self.total_rows = self.total_rows - stale_rows + new_rows;
     }
@@ -400,7 +424,13 @@ impl ConversationView {
         self.scroll_to = None;
     }
 
-    fn sync(&mut self, messages: &[Message], width: u16, rewind: Option<usize>) {
+    fn sync(
+        &mut self,
+        messages: &[Message],
+        width: u16,
+        rewind: Option<usize>,
+        highlighter: &Highlighter,
+    ) {
         let rewind_changed = self.rewind != rewind;
         self.rewind = rewind;
         let stable = width == self.width && messages.len() == self.layout.len() && !rewind_changed;
@@ -413,19 +443,22 @@ impl ConversationView {
             if let Some(msg) = messages.last()
                 && tail.len() > self.tail_text.len()
             {
-                self.grow_tail(msg, messages.len() - 1);
+                self.grow_tail(msg, messages.len() - 1, highlighter);
             }
             return;
         }
         self.layout.clear();
         for (index, msg) in messages.iter().enumerate() {
-            self.layout.push(self.layout_message(msg, index, 0));
+            let mut state = highlighter.markdown_state();
+            self.layout
+                .push(self.layout_message(msg, index, 0, highlighter, &mut state));
+            self.tail_state = Some(state);
         }
         self.total_rows = self.layout.iter().flatten().map(|(_, rows)| *rows).sum();
         self.tail_text = tail.to_string();
     }
 
-    fn grow_tail(&mut self, msg: &Message, index: usize) {
+    fn grow_tail(&mut self, msg: &Message, index: usize, highlighter: &Highlighter) {
         let appendable = match msg {
             Message::Chat(_) => true,
             Message::Thinking(_) => self.expanded.contains(&index),
@@ -436,7 +469,12 @@ impl ConversationView {
         } else {
             0
         };
-        let fresh = self.layout_message(msg, index, from);
+        let mut state = match self.tail_state.take() {
+            Some(state) if from > 0 => state,
+            _ => highlighter.markdown_state(),
+        };
+        let fresh = self.layout_message(msg, index, from, highlighter, &mut state);
+        self.tail_state = Some(state);
         let lines = &mut self.layout[index];
         let stale_rows: usize = lines.iter().map(|(_, rows)| rows).sum();
         let stale = if from == 0 { lines.len() } else { 2 };
@@ -453,18 +491,26 @@ impl ConversationView {
         msg: &Message,
         index: usize,
         from: usize,
+        highlighter: &Highlighter,
+        state: &mut MarkdownState,
     ) -> Vec<(Line<'static>, usize)> {
         let dimmed = self.rewind.is_some_and(|r| index >= r);
-        let mut lines: Vec<(Line<'static>, usize)> =
-            message_lines(msg, self.expanded.contains(&index), from, dimmed)
-                .into_iter()
-                .map(|line| {
-                    let rows = Paragraph::new(line.clone())
-                        .wrap(Wrap { trim: false })
-                        .line_count(self.width.max(1));
-                    (line, rows)
-                })
-                .collect();
+        let mut lines: Vec<(Line<'static>, usize)> = message_lines(
+            msg,
+            self.expanded.contains(&index),
+            from,
+            dimmed,
+            highlighter,
+            state,
+        )
+        .into_iter()
+        .map(|line| {
+            let rows = Paragraph::new(line.clone())
+                .wrap(Wrap { trim: false })
+                .line_count(self.width.max(1));
+            (line, rows)
+        })
+        .collect();
         if dimmed && from == 0 && self.rewind == Some(index) {
             let divider = Line::styled(
                 "— rewound: Enter overwrites from here —",
@@ -482,6 +528,7 @@ impl ConversationView {
 pub struct Conversation<'a> {
     pub messages: &'a [Message],
     pub rewind: Option<usize>,
+    pub highlighter: &'a Highlighter,
 }
 
 #[derive(Clone, Copy)]

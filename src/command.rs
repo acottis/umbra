@@ -3,6 +3,7 @@ pub enum ArgSource {
     Skills,
     Efforts,
     Models,
+    Sessions,
 }
 
 pub enum Command {
@@ -13,6 +14,8 @@ pub enum Command {
     ActivateSkill(Option<String>),
     Effort(Option<String>),
     Model(Option<String>),
+    Save(Option<String>),
+    Load(Option<String>),
 }
 
 pub struct Spec {
@@ -38,9 +41,11 @@ pub const SPECS: &[Spec] = &[
     spec("/skill", &[ArgSource::Skills], Command::ActivateSkill),
     spec("/effort", &[ArgSource::Efforts], Command::Effort),
     spec("/model", &[ArgSource::Models], Command::Model),
+    spec("/save", &[ArgSource::Sessions], Command::Save),
+    spec("/load", &[ArgSource::Sessions], Command::Load),
 ];
 
-fn find_spec(name: &str) -> Option<&'static Spec> {
+pub fn find_spec(name: &str) -> Option<&'static Spec> {
     SPECS.iter().find(|spec| spec.name == name)
 }
 

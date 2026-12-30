@@ -11,7 +11,7 @@ use reqwest::{
 };
 use scraper::{ElementRef, Html, Node};
 use serde::Deserialize;
-use tools::{Tool, ToolResult};
+use tools::{Tool, ToolResult, ToolSchema};
 
 const MAX_BYTES: usize = 10 * 1024 * 1024;
 const MAX_TEXT_BYTES: usize = 500 * 1024;
@@ -25,49 +25,52 @@ const MAX_TEXT_BYTES: usize = 500 * 1024;
 /// - For web search results as plain HTML, start at https://lite.duckduckgo.com/lite/?q=<query>.
 ///
 /// Fails on non-success status codes and content types that are neither text nor images.
-#[derive(Deserialize, Tool)]
-#[tool(approval, ctx = reqwest::Client)]
+#[derive(Deserialize, ToolSchema)]
+#[tool(approval)]
 pub struct Fetch {
     /// URL to fetch.
     url: String,
 }
 
-impl Fetch {
+impl Tool for Fetch {
+    type Ctx = Client;
+
     async fn run(self, http: &Client) -> Result<ToolResult, String> {
         let response = self.request(http).await?;
-        match mime_type(&response) {
-            Some(mime) if is_image(&mime) => {
+        match content(&response) {
+            Content::Image(mime) => {
                 let body = self.download(response).await?;
                 Ok(ToolResult {
                     text: format!("Fetched '{}' as a {mime} image.", self.url),
                     images: vec![format!("data:{mime};base64,{}", STANDARD.encode(&body))],
                 })
             }
-            Some(mime) if !is_text(&mime) => Err(format!(
+            Content::Unsupported(mime) => Err(format!(
                 "could not fetch '{}': unsupported content type '{mime}'",
                 self.url
             )),
-            mime => {
+            Content::Text { html } => {
                 let body = self.download(response).await?;
                 if body.contains(&0) {
                     return Err(format!("could not fetch '{}': not a text file", self.url));
                 }
                 let text = String::from_utf8_lossy(&body);
-                let text =
-                    if mime.as_deref() == Some("text/html") || text.trim_start().starts_with('<') {
-                        truncate(
-                            &extract_html(&self.url, &text).unwrap_or_else(|| strip_html(&text)),
-                            MAX_TEXT_BYTES,
-                        )
-                    } else {
-                        truncate(&text, MAX_TEXT_BYTES)
-                    };
+                let text = if html || text.trim_start().starts_with('<') {
+                    truncate(
+                        &extract_html(&self.url, &text).unwrap_or_else(|| strip_html(&text)),
+                        MAX_TEXT_BYTES,
+                    )
+                } else {
+                    truncate(&text, MAX_TEXT_BYTES)
+                };
                 Ok(ToolResult::text(text))
             }
         }
     }
+}
 
-    async fn download(&self, mut response: Response) -> Result<bytes::Bytes, String> {
+impl Fetch {
+    async fn download(&self, mut response: Response) -> Result<Vec<u8>, String> {
         if let Some(length) = content_length(&response)
             && length > MAX_BYTES
         {
@@ -76,7 +79,7 @@ impl Fetch {
                 self.url
             ));
         }
-        let mut body = bytes::BytesMut::new();
+        let mut body = Vec::new();
         while let Some(chunk) = response.chunk().await.map_err(|e| self.error(e))? {
             if body.len() + chunk.len() > MAX_BYTES {
                 return Err(format!(
@@ -86,7 +89,7 @@ impl Fetch {
             }
             body.extend_from_slice(&chunk);
         }
-        Ok(body.freeze())
+        Ok(body)
     }
 
     async fn request(&self, http: &Client) -> Result<Response, String> {
@@ -109,10 +112,6 @@ pub fn http_client() -> Client {
         .user_agent("umbra/0.1.0")
         .build()
         .unwrap_or_default()
-}
-
-fn is_image(mime: &str) -> bool {
-    mime.starts_with("image/")
 }
 
 fn extract_html(url: &str, text: &str) -> Option<String> {
@@ -202,15 +201,32 @@ fn content_length(response: &Response) -> Option<usize> {
         .ok()
 }
 
-fn mime_type(response: &Response) -> Option<String> {
-    let value = response.headers().get(CONTENT_TYPE)?.to_str().ok()?;
+enum Content {
+    Image(String),
+    Text { html: bool },
+    Unsupported(String),
+}
+
+fn content(response: &Response) -> Content {
+    let value = response
+        .headers()
+        .get(CONTENT_TYPE)
+        .and_then(|value| value.to_str().ok())
+        .unwrap_or_default();
     let mime = value
         .split_once(';')
-        .map(|(mime, _)| mime)
-        .unwrap_or(value)
+        .map_or(value, |(mime, _)| mime)
         .trim()
         .to_ascii_lowercase();
-    (!mime.is_empty()).then_some(mime)
+    if mime.starts_with("image/") {
+        Content::Image(mime)
+    } else if mime.is_empty() || is_text(&mime) {
+        Content::Text {
+            html: mime == "text/html",
+        }
+    } else {
+        Content::Unsupported(mime)
+    }
 }
 
 fn is_text(mime: &str) -> bool {

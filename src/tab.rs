@@ -2,12 +2,15 @@ use std::collections::BTreeSet;
 use std::sync::Arc;
 
 use crate::chat::{Chat, Image, Message, Role};
-use crate::client::LlmClient;
-use crate::command;
+use crate::client::{LlmClient, Model};
+use crate::command::{self, Command};
+use crate::completion::Completer;
 use crate::input::InputEditor;
+use crate::session::{self, Session};
 use crate::skills::SkillRegistry;
-use crate::turn::{TaggedEvent, Turn};
-use crate::ui::{Completer, ConversationView, InputBoxState};
+use crate::turn::{AppEvent, Turn};
+use crate::ui::{ConversationView, InputBoxState};
+use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use tokio::sync::mpsc::UnboundedSender;
 use tools::ToolRegistry;
 
@@ -19,16 +22,23 @@ pub struct Tab {
     pub view: ConversationView,
     pub completer: Completer,
     pub turn: Turn,
+    pub model: Model,
     pub pending_images: Vec<Image>,
     pub rewind: Option<usize>,
-    pub live_draft: Option<(String, Vec<Image>)>,
-    pub undone: Option<(usize, Vec<Message>)>,
+    live_draft: Option<(String, Vec<Image>)>,
+    undone: Option<(usize, Vec<Message>)>,
     pub skills: Arc<SkillRegistry>,
-    pub active_skills: BTreeSet<String>,
+    active_skills: BTreeSet<String>,
+    session_name: Option<String>,
 }
 
 impl Tab {
-    pub fn new(id: u64, tx: UnboundedSender<TaggedEvent>, registry: Arc<SkillRegistry>) -> Tab {
+    pub fn new(
+        id: u64,
+        tx: UnboundedSender<AppEvent>,
+        registry: Arc<SkillRegistry>,
+        model: Model,
+    ) -> Tab {
         Tab {
             id,
             chat: Chat::default(),
@@ -37,12 +47,14 @@ impl Tab {
             view: ConversationView::default(),
             completer: Completer::default(),
             turn: Turn::new(id, tx),
+            model,
             pending_images: Vec::new(),
             rewind: None,
             live_draft: None,
             undone: None,
-            skills: Arc::clone(&registry),
+            skills: registry,
             active_skills: BTreeSet::new(),
+            session_name: None,
         }
     }
 
@@ -60,8 +72,107 @@ impl Tab {
         "New chat".to_string()
     }
 
-    pub fn clear(&mut self) {
+    pub fn cancel(&mut self) {
         self.turn.cancel(&mut self.chat);
+    }
+
+    pub fn discard_draft(&mut self) -> bool {
+        self.view.clear_selection();
+        if self.input.is_empty() && self.pending_images.is_empty() {
+            return false;
+        }
+        self.input.clear();
+        self.pending_images.clear();
+        self.rewind = None;
+        self.live_draft = None;
+        true
+    }
+
+    pub fn on_key(
+        &mut self,
+        key: KeyEvent,
+        llm: &LlmClient,
+        tools: &ToolRegistry,
+    ) -> Option<Command> {
+        let ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
+        let alt = key.modifiers.contains(KeyModifiers::ALT);
+        let shift = key.modifiers.contains(KeyModifiers::SHIFT);
+        if self.turn.awaiting_approval() {
+            match key.code {
+                KeyCode::Char('y') => self.turn.decide(true, tools),
+                KeyCode::Char('n') => self.turn.decide(false, tools),
+                KeyCode::Char('a') => self.turn.approve_all(tools),
+                KeyCode::Esc => self.turn.deny_all(tools),
+                KeyCode::Up => self.turn.select_up(),
+                KeyCode::Down => self.turn.select_down(),
+                _ => {}
+            }
+            return None;
+        }
+        let streaming = self.chat.is_streaming();
+        if self.view.on_selection_key(key, streaming) {
+            return None;
+        }
+        match key.code {
+            KeyCode::Esc if streaming => self.cancel(),
+            KeyCode::Esc if self.input.history_mode() => self.input.cancel_history(),
+            KeyCode::Esc if self.rewind.is_some() => self.cancel_rewind(),
+            KeyCode::Esc => self.completer.dismiss(self.input.head()),
+            KeyCode::Enter if alt || ctrl || shift => self.input.insert_char('\n'),
+            KeyCode::Enter => {
+                if !self.completer.accept(&mut self.input) {
+                    return self.submit(llm, tools);
+                }
+            }
+            KeyCode::Up if alt => self.rewind_step(true),
+            KeyCode::Down if alt => self.rewind_step(false),
+            KeyCode::Up | KeyCode::Down => {
+                let up = key.code == KeyCode::Up;
+                if self.completer.current().is_some() {
+                    self.completer.cycle(if up { -1 } else { 1 });
+                } else if up {
+                    if !self.input.move_up() {
+                        self.input.history_prev();
+                    }
+                } else if !self.input.move_down() {
+                    self.input.history_next();
+                }
+            }
+            KeyCode::Backspace => {
+                if self.input.text().is_empty() {
+                    self.pending_images.pop();
+                } else {
+                    self.input.backspace();
+                }
+            }
+            KeyCode::Delete => self.input.delete(),
+            KeyCode::Left if ctrl || alt => self.input.move_word_left(),
+            KeyCode::Right if ctrl || alt => self.input.move_word_right(),
+            KeyCode::Left => self.input.move_left(),
+            KeyCode::Right => self.input.move_right(),
+            KeyCode::Home => self.input.line_home(),
+            KeyCode::End => self.input.line_end(),
+            KeyCode::BackTab if !streaming => self.chat.tools.toggle(),
+            KeyCode::Tab => {
+                self.completer.accept(&mut self.input);
+            }
+            KeyCode::Char('z') if ctrl => self.undo_rewind(),
+            KeyCode::Char('w') if ctrl => self.input.delete_word_left(),
+            KeyCode::Char('v') | KeyCode::Char('p') if ctrl => self.paste_image(),
+            KeyCode::PageUp => self.view.page_up(),
+            KeyCode::PageDown => self.view.page_down(),
+            KeyCode::Char(c)
+                if key.modifiers.is_empty() || key.modifiers == KeyModifiers::SHIFT =>
+            {
+                self.input.insert_char(c);
+            }
+            _ => {}
+        }
+        None
+    }
+
+    pub fn clear(&mut self) {
+        self.cancel();
         self.chat.clear();
         self.pending_images.clear();
         self.rewind = None;
@@ -69,9 +180,52 @@ impl Tab {
         self.undone = None;
         self.view = ConversationView::default();
         self.active_skills.clear();
+        self.session_name = None;
     }
 
-    pub fn submit(&mut self, llm: &LlmClient, tools: &ToolRegistry) -> Option<command::Command> {
+    pub fn list_skills(&mut self) {
+        if self.skills.has_skills() {
+            self.chat.push_developer(self.skills.listing());
+        } else {
+            self.chat.notice(self.skills.empty_listing());
+        }
+        for diagnostic in self.skills.diagnostics() {
+            self.chat.notice(diagnostic.clone());
+        }
+    }
+
+    pub fn activate_skill(&mut self, name: &str) {
+        match self.skills.activate(name, &mut self.active_skills) {
+            Ok(content) => self.chat.push_developer(content),
+            Err(e) => self.chat.notice(e.to_string()),
+        }
+    }
+
+    pub fn save(&mut self, name: Option<String>) {
+        if self.chat.is_streaming() {
+            self.chat
+                .notice("can't save while a turn is running".to_string());
+            return;
+        }
+        let name = name
+            .or_else(|| self.session_name.clone())
+            .unwrap_or_else(session::timestamp_name);
+        match session::save(&name, self.chat.messages()) {
+            Ok(path) => {
+                self.chat.notice(format!("saved {}", path.display()));
+                self.session_name = Some(name);
+            }
+            Err(e) => self.chat.notice(e),
+        }
+    }
+
+    pub fn restore(&mut self, name: String, session: Session) {
+        self.clear();
+        self.chat.extend(session.messages);
+        self.session_name = Some(name);
+    }
+
+    fn submit(&mut self, llm: &LlmClient, tools: &ToolRegistry) -> Option<Command> {
         let text = self.input.text().trim().to_string();
         let command = command::parse(&text);
         if (text.is_empty() && self.pending_images.is_empty())
@@ -100,11 +254,11 @@ impl Tab {
         }
         let images = std::mem::take(&mut self.pending_images);
         self.chat.push_user(text, images);
-        self.turn.start(&mut self.chat, llm, tools);
+        self.turn.start(&mut self.chat, llm, &self.model, tools);
         None
     }
 
-    pub fn rewind_step(&mut self, back: bool) {
+    fn rewind_step(&mut self, back: bool) {
         if self.chat.is_streaming() {
             return;
         }
@@ -144,7 +298,7 @@ impl Tab {
         self.view.scroll_to_message(target);
     }
 
-    pub fn cancel_rewind(&mut self) {
+    fn cancel_rewind(&mut self) {
         if let Some((text, images)) = self.live_draft.take() {
             self.input.load(text);
             self.pending_images = images;
@@ -153,20 +307,20 @@ impl Tab {
         self.view.scroll_to_bottom();
     }
 
-    pub fn undo_rewind(&mut self) {
+    fn undo_rewind(&mut self) {
         if self.rewind.is_some() {
             return;
         }
         let Some((idx, tail)) = self.undone.take() else {
             return;
         };
-        self.turn.cancel(&mut self.chat);
+        self.cancel();
         self.chat.truncate(idx);
         self.chat.extend(tail);
         self.view = ConversationView::default();
     }
 
-    pub fn paste_image(&mut self) {
+    fn paste_image(&mut self) {
         match crate::clipboard::image() {
             Some(image) => self.pending_images.push(image),
             None => self.chat.notice("no image in clipboard".to_string()),

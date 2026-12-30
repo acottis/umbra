@@ -1,4 +1,4 @@
-use crate::command::{ArgSource, SPECS};
+use crate::command::{ArgSource, SPECS, find_spec};
 use crate::input::InputEditor;
 
 pub struct Completion {
@@ -87,9 +87,7 @@ fn compute<'a>(
     let mut candidates: Vec<&str> = match command {
         None if !needle.starts_with('/') => return None,
         None => SPECS.iter().map(|spec| spec.name).collect(),
-        Some(name) => SPECS
-            .iter()
-            .find(|spec| spec.name == name)
+        Some(name) => find_spec(name)
             .map_or(&[][..], |spec| spec.args)
             .get(words.len() - 1)
             .map_or_else(Vec::new, |source| candidates(*source)),
@@ -108,9 +106,7 @@ fn compute<'a>(
         .position(|m| m.to_lowercase() == needle)
         .unwrap_or(0);
     let chosen = &matches[selected];
-    let append_space = SPECS
-        .iter()
-        .find(|spec| spec.name == command.unwrap_or(chosen))
+    let append_space = find_spec(command.unwrap_or(chosen))
         .map_or(&[][..], |spec| spec.args)
         .get(words.len())
         .is_some();

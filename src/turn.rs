@@ -1,16 +1,15 @@
-use futures::future::join_all;
+use futures_util::future::join_all;
 use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender, unbounded_channel};
 use tokio::task::JoinHandle;
 
 use crate::chat::{Chat, ToolCall};
-use crate::client::{LlmClient, ModelInfo, StreamEvent};
+use crate::client::{LlmClient, Model, ModelInfo, StreamEvent};
 use tools::{ToolError, ToolFuture, ToolRegistry, ToolResult};
 
 pub enum TurnEvent {
     Stream(StreamEvent),
     StreamEnded(Result<(), String>),
     ToolResults(Vec<(ToolCall, Result<ToolResult, ToolError>)>),
-    ModelInfo(ModelInfo),
 }
 
 pub struct TaggedEvent {
@@ -19,44 +18,49 @@ pub struct TaggedEvent {
     pub event: TurnEvent,
 }
 
-pub struct TurnEvents {
-    tx: UnboundedSender<TaggedEvent>,
-    rx: UnboundedReceiver<TaggedEvent>,
+pub enum AppEvent {
+    Turn(TaggedEvent),
+    ModelInfo { id: u64, info: ModelInfo },
 }
 
-impl TurnEvents {
+pub struct Events {
+    tx: UnboundedSender<AppEvent>,
+    rx: UnboundedReceiver<AppEvent>,
+}
+
+impl Events {
     pub fn new() -> Self {
         let (tx, rx) = unbounded_channel();
         Self { tx, rx }
     }
 
-    pub fn sender(&self) -> UnboundedSender<TaggedEvent> {
+    pub fn sender(&self) -> UnboundedSender<AppEvent> {
         self.tx.clone()
     }
 
-    pub async fn recv(&mut self) -> Option<TaggedEvent> {
+    pub async fn recv(&mut self) -> Option<AppEvent> {
         self.rx.recv().await
     }
 
-    pub fn try_recv(&mut self) -> Option<TaggedEvent> {
+    pub fn try_recv(&mut self) -> Option<AppEvent> {
         self.rx.try_recv().ok()
     }
 }
 
 #[derive(Clone)]
 struct TurnHandle {
-    tx: UnboundedSender<TaggedEvent>,
+    tx: UnboundedSender<AppEvent>,
     id: u64,
     epoch: u64,
 }
 
 impl TurnHandle {
     fn send(&self, event: TurnEvent) {
-        let _ = self.tx.send(TaggedEvent {
+        let _ = self.tx.send(AppEvent::Turn(TaggedEvent {
             id: self.id,
             epoch: self.epoch,
             event,
-        });
+        }));
     }
 }
 
@@ -87,12 +91,12 @@ pub struct Turn {
     handle: Option<JoinHandle<()>>,
     epoch: u64,
     id: u64,
-    tx: UnboundedSender<TaggedEvent>,
+    tx: UnboundedSender<AppEvent>,
     context_used: Option<u32>,
 }
 
 impl Turn {
-    pub fn new(id: u64, tx: UnboundedSender<TaggedEvent>) -> Self {
+    pub fn new(id: u64, tx: UnboundedSender<AppEvent>) -> Self {
         Self {
             pending: Vec::new(),
             decided: Vec::new(),
@@ -176,32 +180,34 @@ impl Turn {
         self.run_decided(tools);
     }
 
-    pub fn load_model_info(&self, llm: &LlmClient) {
-        let fetch = llm.fetch_model_info();
-        let handle = self.handle();
-        tokio::spawn(async move {
-            handle.send(TurnEvent::ModelInfo(fetch.await));
-        });
-    }
-
-    pub fn start(&mut self, chat: &mut Chat, llm: &LlmClient, tools: &ToolRegistry) {
+    pub fn start(&mut self, chat: &mut Chat, llm: &LlmClient, model: &Model, tools: &ToolRegistry) {
         chat.begin_turn();
         let handle = self.handle();
         let stream = handle.clone();
-        let response = llm.stream(chat.messages(), tools.specs(), move |event| {
-            stream.send(TurnEvent::Stream(event));
-        });
+        let response = llm.stream(
+            model,
+            chat.messages(),
+            chat.tools.specs(tools),
+            chat.tools.instruction(),
+            move |event| {
+                stream.send(TurnEvent::Stream(event));
+            },
+        );
         self.handle = Some(tokio::spawn(async move {
             handle.send(TurnEvent::StreamEnded(response.await));
         }));
     }
 
-    pub fn cancel(&mut self, chat: &mut Chat) {
+    fn reset(&mut self) {
         self.pending.clear();
         self.decided.clear();
         self.selected = 0;
         self.collected.clear();
         self.context_used = None;
+    }
+
+    pub fn cancel(&mut self, chat: &mut Chat) {
+        self.reset();
         self.epoch += 1;
         if let Some(handle) = self.handle.take() {
             handle.abort();
@@ -213,10 +219,11 @@ impl Turn {
         &mut self,
         TaggedEvent { epoch, event, .. }: TaggedEvent,
         chat: &mut Chat,
-        llm: &mut LlmClient,
+        llm: &LlmClient,
+        model: &Model,
         tools: &ToolRegistry,
     ) {
-        if epoch != self.epoch && !matches!(event, TurnEvent::ModelInfo(_)) {
+        if epoch != self.epoch {
             return;
         }
         match event {
@@ -231,11 +238,7 @@ impl Turn {
             }
             TurnEvent::StreamEnded(Ok(())) => self.finish(chat, tools),
             TurnEvent::StreamEnded(Err(message)) => {
-                self.pending.clear();
-                self.decided.clear();
-                self.selected = 0;
-                self.collected.clear();
-                self.context_used = None;
+                self.reset();
                 chat.set_error(&message);
             }
             TurnEvent::ToolResults(results) => {
@@ -244,21 +247,7 @@ impl Turn {
                     for (call, output) in results {
                         chat.record_tool_output(call, output);
                     }
-                    self.start(chat, llm, tools);
-                }
-            }
-            TurnEvent::ModelInfo(info) => {
-                if info.model != llm.model() {
-                    return;
-                }
-                if let Some(models) = info.available {
-                    llm.set_available(models);
-                }
-                if let Some(efforts) = info.efforts {
-                    llm.set_supported(efforts);
-                }
-                if let Some(window) = info.context_window {
-                    llm.set_context_window(window);
+                    self.start(chat, llm, model, tools);
                 }
             }
         }

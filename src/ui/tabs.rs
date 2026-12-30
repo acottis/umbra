@@ -23,20 +23,18 @@ pub enum TabAction {
     Close,
 }
 
-impl TabsBar<'_> {
-    pub fn on_key(key: KeyEvent, tab_count: usize) -> Option<TabAction> {
-        if !key.modifiers.contains(KeyModifiers::ALT) {
-            return None;
+pub fn tab_action(key: KeyEvent, tab_count: usize) -> Option<TabAction> {
+    if !key.modifiers.contains(KeyModifiers::ALT) {
+        return None;
+    }
+    match key.code {
+        KeyCode::Char(c @ '1'..='9') => {
+            let idx = c as usize - '1' as usize;
+            (idx < tab_count).then_some(TabAction::Switch(idx))
         }
-        match key.code {
-            KeyCode::Char(c @ '1'..='9') => {
-                let idx = c as usize - '1' as usize;
-                (idx < tab_count).then_some(TabAction::Switch(idx))
-            }
-            KeyCode::Char('t') => Some(TabAction::New),
-            KeyCode::Char('w') => Some(TabAction::Close),
-            _ => None,
-        }
+        KeyCode::Char('t') => Some(TabAction::New),
+        KeyCode::Char('w') => Some(TabAction::Close),
+        _ => None,
     }
 }
 

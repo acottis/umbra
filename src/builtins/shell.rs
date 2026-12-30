@@ -4,24 +4,26 @@ use std::time::Duration;
 use super::truncate;
 use serde::Deserialize;
 use tokio::{process::Command, time::timeout};
-use tools::{Tool, ToolResult};
+use tools::{Tool, ToolResult, ToolSchema};
 
 const MAX_OUTPUT_BYTES: usize = 1024 * 1024;
-const DEFAULT_TIMEOUT_SECS: u64 = 5;
+const DEFAULT_TIMEOUT_SECS: u64 = 10;
 
 /// Run a `sh` command
-#[derive(Deserialize, Tool)]
+#[derive(Deserialize, ToolSchema)]
 #[tool(approval)]
 pub struct ShellCommand {
     /// Working directory to run in. Defaults to the current directory.
     cwd: Option<String>,
     /// Command to run, passed as a single argument to the shell.
     command: String,
-    /// Seconds to wait before killing the command. Defaults to 5.
+    /// Seconds to wait before killing the command. Defaults to 10.
     timeout_secs: Option<u64>,
 }
 
-impl ShellCommand {
+impl Tool for ShellCommand {
+    type Ctx = ();
+
     async fn run(self, _ctx: &()) -> Result<ToolResult, String> {
         let mut command = Command::new("sh");
         command

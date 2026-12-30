@@ -2,178 +2,111 @@ use proc_macro::TokenStream;
 use proc_macro2::{Span, TokenStream as TokenStream2};
 use quote::quote;
 use syn::{
-    Attribute, Data, DeriveInput, Expr, ExprLit, Field, Fields, GenericArgument, Lit, Meta,
-    PathArguments, PathSegment, Token, Type, parse_macro_input, punctuated::Punctuated,
+    Attribute, Data, DataStruct, DeriveInput, Expr, ExprLit, Field, Fields, GenericArgument, Lit,
+    LitStr, Meta, PathArguments, PathSegment, Token, Type, parse_macro_input,
+    punctuated::Punctuated,
 };
 
-/// Derive macro for tools.
+/// Derives `tools::ToolSchema` for a struct whose fields are a tool's inputs.
 ///
-/// `#[derive(Tool)]` on a struct whose fields are the tool's inputs generates
-/// the `tools::Tool` impl: the name (snake_case of the struct name),
-/// the description (from the struct doc comment), the approval flag, and the
-/// JSON Schema for the arguments. The spec's `run` parses the JSON arguments
-/// into the struct and delegates to an inherent
-/// `async fn run(self, ctx: &Self::Ctx) -> Result<ToolResult, String>` you
-/// write yourself, where `Ctx` is the dependency type named by
-/// `#[tool(ctx = D)]` (default `()`). The struct must also derive
-/// `serde::Deserialize` for argument parsing.
+/// The name is the snake_case struct name, the description is the struct doc
+/// comment (required), and each field becomes a JSON Schema property described by its
+/// doc comment. `Option` fields are not required. `#[serde(rename = "...")]`
+/// on a field renames its property; other serde attributes that change the
+/// accepted input are rejected.
 ///
-/// ```rust,ignore
-/// use tools::{Tool, ToolResult};
-///
-/// /// Open a file when given a full path and return its contents.
-/// #[derive(Deserialize, Tool)]
-/// struct OpenFile {
-///     /// Full path of the file to open.
-///     path: String,
-/// }
-///
-/// impl OpenFile {
-///     async fn run(self, _ctx: &()) -> Result<ToolResult, String> {
-///         read_capped(&self.path)
-///             .await
-///             .map(ToolResult::text)
-///             .map_err(|e| e.to_string())
-///     }
-/// }
-/// ```
-///
-/// Field doc comments become the argument descriptions, and
-/// `#[serde(rename = "...")]` overrides an argument's name.
-///
-/// ## Attributes
-///
-/// ### `#[tool(ctx = D)]`
-///
-/// Names the dependency type passed to `run` as its first argument.
-/// `spec()` takes an `Arc<D>` at registration time and captures it in the
-/// `run` closure, so register such tools with
-/// `ToolRegistry::builder().add_with_ctx::<T>(Arc::new(ctx))`. Defaults to
-/// `()`; tools that do not use it still take it, as `_ctx`.
-///
-/// ### `#[tool(approval)]`
-///
-/// Marks the tool as requiring user approval, so the agent asks the user
-/// before running the tool. Default is `false` without the attribute.
+/// `#[tool(approval)]` makes the agent ask the user before running the tool.
 ///
 /// ```rust,ignore
 /// /// Create a file, or replace the whole contents of an existing one.
-/// #[derive(Deserialize, Tool)]
-/// #[tool(approval, ctx = reqwest::Client)]
+/// #[derive(Deserialize, ToolSchema)]
+/// #[tool(approval)]
 /// struct WriteFile {
+///     /// Full path of the file to write.
 ///     path: String,
 ///     content: String,
 /// }
-/// ```
 ///
-/// Register each derived tool with `.add::<Name>()` on
-/// `ToolRegistry::builder()`.
-#[proc_macro_derive(Tool, attributes(tool))]
-pub fn derive_tool(input: TokenStream) -> TokenStream {
+/// impl Tool for WriteFile {
+///     type Ctx = ();
+///
+///     async fn run(self, _ctx: &()) -> Result<ToolResult, String> {
+///         ...
+///     }
+/// }
+/// ```
+#[proc_macro_derive(ToolSchema, attributes(tool))]
+pub fn derive_tool_schema(input: TokenStream) -> TokenStream {
     let input = parse_macro_input!(input as DeriveInput);
-    impl_tool(&input)
+    impl_tool_schema(&input)
         .unwrap_or_else(syn::Error::into_compile_error)
         .into()
 }
 
-fn impl_tool(input: &DeriveInput) -> Result<TokenStream2, syn::Error> {
+fn impl_tool_schema(input: &DeriveInput) -> syn::Result<TokenStream2> {
     if !input.generics.params.is_empty() {
         return Err(syn::Error::new_spanned(
-            &input.ident,
-            "Tool derive only supports non-generic structs",
+            &input.generics,
+            "ToolSchema derive only supports non-generic structs",
         ));
     }
-    let Data::Struct(data) = &input.data else {
+    let Data::Struct(DataStruct {
+        fields: Fields::Named(fields),
+        ..
+    }) = &input.data
+    else {
         return Err(syn::Error::new_spanned(
             &input.ident,
-            "Tool derive only supports named structs",
+            "ToolSchema derive only supports structs with named fields",
         ));
     };
-    let Fields::Named(named) = &data.fields else {
-        return Err(syn::Error::new_spanned(
-            &input.ident,
-            "Tool derive only supports named structs",
-        ));
-    };
+    reject_container_serde(&input.attrs)?;
+
     let mut names = Vec::new();
     let mut schemas = Vec::new();
     let mut required = Vec::new();
-    for field in &named.named {
-        let Some(ident) = &field.ident else {
-            return Err(syn::Error::new_spanned(
-                field,
-                "Tool derive only supports named fields",
-            ));
+    for field in &fields.named {
+        let name = match serde_rename(field)? {
+            Some(name) => name,
+            None => field
+                .ident
+                .as_ref()
+                .map(ToString::to_string)
+                .unwrap_or_default(),
         };
-        let name = serde_rename(field).unwrap_or_else(|| ident.to_string());
+        let name = LitStr::new(&name, Span::call_site());
         let (schema, optional) = schema_for_type(&field.ty)?;
-        let schema = match doc_description(&field.attrs) {
-            Some(description) => {
-                let description = syn::LitStr::new(&description, Span::call_site());
-                quote! {
-                    {
-                        let mut schema = #schema;
-                        schema["description"] = serde_json::json!(#description);
-                        schema
-                    }
-                }
-            }
-            None => schema,
-        };
-        let name = syn::LitStr::new(&name, Span::call_site());
-        names.push(name.clone());
-        schemas.push(schema);
+        schemas.push(match doc_description(&field.attrs) {
+            Some(description) => quote! { { #schema, "description": #description } },
+            None => quote! { { #schema } },
+        });
         if !optional {
-            required.push(name);
+            required.push(name.clone());
         }
+        names.push(name);
     }
+
     let ident = &input.ident;
-    let name = syn::LitStr::new(&snake_case(&ident.to_string()), Span::call_site());
-    let description = match doc_description(&input.attrs) {
-        Some(description) => {
-            let description = syn::LitStr::new(&description, Span::call_site());
-            quote! { Some(#description) }
-        }
-        None => quote! { None },
+    let name = snake_case(&ident.to_string());
+    let Some(description) = doc_description(&input.attrs) else {
+        return Err(syn::Error::new_spanned(
+            ident,
+            "tools need a doc comment; it is the description shown to the model",
+        ));
     };
-    let (requires_approval, ctx) = tool_attrs(input)?;
+    let requires_approval = requires_approval(&input.attrs)?;
     Ok(quote! {
-        impl ::tools::Tool for #ident {
-            type Ctx = #ctx;
-            fn spec(ctx: std::sync::Arc<#ctx>) -> ::tools::ToolSpec {
-                ::tools::ToolSpec {
-                    name: #name,
-                    description: #description,
-                    requires_approval: #requires_approval,
-                    parameters: {
-                        let mut properties = serde_json::Map::new();
-                        #(
-                            properties.insert(#names.to_string(), #schemas);
-                        )*
-                        serde_json::json!({
-                            "type": "object",
-                            "properties": properties,
-                            "required": [#(#required),*],
-                        })
-                    },
-                    run: Box::new(move |arguments: &str| {
-                        let input: #ident = match serde_json::from_str(arguments) {
-                            Ok(input) => input,
-                            Err(e) => {
-                                return Box::pin(std::future::ready(Err(
-                                    ::tools::ToolError::InvalidArguments(e),
-                                )));
-                            }
-                        };
-                        let ctx = std::sync::Arc::clone(&ctx);
-                        Box::pin(async move {
-                            input
-                                .run(&ctx)
-                                .await
-                                .map_err(::tools::ToolError::Failed)
-                        })
-                    }),
-                }
+        impl ::tools::ToolSchema for #ident {
+            const NAME: &'static str = #name;
+            const DESCRIPTION: &'static str = #description;
+            const REQUIRES_APPROVAL: bool = #requires_approval;
+
+            fn parameters() -> ::tools::serde_json::Value {
+                ::tools::serde_json::json!({
+                    "type": "object",
+                    "properties": { #(#names: #schemas),* },
+                    "required": [#(#required),*],
+                })
             }
         }
     })
@@ -181,82 +114,69 @@ fn impl_tool(input: &DeriveInput) -> Result<TokenStream2, syn::Error> {
 
 fn snake_case(name: &str) -> String {
     let mut result = String::with_capacity(name.len());
-    for (index, ch) in name.chars().enumerate() {
+    let mut previous_upper = true;
+    for ch in name.chars() {
         if ch.is_uppercase() {
-            if index != 0 {
+            if !previous_upper {
                 result.push('_');
             }
             result.extend(ch.to_lowercase());
         } else {
             result.push(ch);
         }
+        previous_upper = ch.is_uppercase();
     }
     result
 }
 
-fn tool_attrs(input: &DeriveInput) -> Result<(bool, TokenStream2), syn::Error> {
+fn requires_approval(attrs: &[Attribute]) -> syn::Result<bool> {
     let mut approval = false;
-    let mut ctx = None;
-    for attr in &input.attrs {
-        if !attr.path().is_ident("tool") {
-            continue;
-        }
-        let metas = attr
-            .parse_args_with(Punctuated::<Meta, Token![,]>::parse_terminated)
-            .map_err(|e| syn::Error::new_spanned(attr, e.to_string()))?;
-        for meta in metas {
-            match meta {
-                Meta::Path(path) if path.is_ident("approval") => approval = true,
-                Meta::NameValue(name_value) if name_value.path.is_ident("ctx") => {
-                    if ctx.is_some() {
-                        return Err(syn::Error::new_spanned(
-                            &name_value.path,
-                            "duplicate #[tool(ctx = ...)]",
-                        ));
-                    }
-                    match name_value.value {
-                        Expr::Path(expr_path) => ctx = Some(quote! { #expr_path }),
-                        _ => {
-                            return Err(syn::Error::new_spanned(
-                                &name_value.path,
-                                "`#[tool(ctx = ...)]` expects a type path",
-                            ));
-                        }
-                    }
-                }
-                other => {
-                    return Err(syn::Error::new_spanned(
-                        &other,
-                        "unknown #[tool(...)] attribute; only `approval` and `ctx = Type` are supported",
-                    ));
-                }
+    for attr in attrs.iter().filter(|attr| attr.path().is_ident("tool")) {
+        attr.parse_nested_meta(|meta| {
+            if meta.path.is_ident("approval") {
+                approval = true;
+                Ok(())
+            } else {
+                Err(meta.error("unknown #[tool(...)] attribute; only `approval` is supported"))
             }
-        }
+        })?;
     }
-    Ok((approval, ctx.unwrap_or_else(|| quote! { () })))
+    Ok(approval)
 }
 
-fn serde_rename(field: &Field) -> Option<String> {
-    for attr in &field.attrs {
-        if !attr.path().is_ident("serde") {
-            continue;
-        }
-        let metas = attr
-            .parse_args_with(Punctuated::<Meta, Token![,]>::parse_terminated)
-            .ok()?;
-        for meta in metas {
-            if let Meta::NameValue(name_value) = meta
-                && name_value.path.is_ident("rename")
-                && let Expr::Lit(ExprLit {
-                    lit: Lit::Str(value),
-                    ..
-                }) = &name_value.value
-            {
-                return Some(value.value());
+fn reject_container_serde(attrs: &[Attribute]) -> syn::Result<()> {
+    for attr in attrs.iter().filter(|attr| attr.path().is_ident("serde")) {
+        for meta in attr.parse_args_with(Punctuated::<Meta, Token![,]>::parse_terminated)? {
+            if meta.path().is_ident("rename_all") || meta.path().is_ident("default") {
+                return Err(syn::Error::new_spanned(
+                    meta,
+                    "ToolSchema derive does not support this serde attribute",
+                ));
             }
         }
     }
-    None
+    Ok(())
+}
+
+fn serde_rename(field: &Field) -> syn::Result<Option<String>> {
+    let mut rename = None;
+    for attr in field
+        .attrs
+        .iter()
+        .filter(|attr| attr.path().is_ident("serde"))
+    {
+        attr.parse_nested_meta(|meta| {
+            if meta.path.is_ident("rename") {
+                rename = Some(meta.value()?.parse::<LitStr>()?.value());
+                Ok(())
+            } else {
+                Err(meta.error(
+                    "ToolSchema derive only supports `rename = \"...\"` in field serde attributes",
+                ))
+            }
+        })?;
+    }
+    Ok(rename)
 }
 
 fn doc_description(attrs: &[Attribute]) -> Option<String> {
@@ -282,61 +202,43 @@ fn doc_description(attrs: &[Attribute]) -> Option<String> {
     (!lines.is_empty()).then(|| lines.join("\n"))
 }
 
-fn schema_for_type(ty: &Type) -> Result<(TokenStream2, bool), syn::Error> {
+fn schema_for_type(ty: &Type) -> syn::Result<(TokenStream2, bool)> {
     let Type::Path(path) = ty else {
-        return Err(syn::Error::new_spanned(ty, "unsupported Tool field type"));
+        return Err(syn::Error::new_spanned(ty, "unsupported tool field type"));
     };
     let Some(segment) = path.path.segments.last() else {
-        return Err(syn::Error::new_spanned(path, "unsupported Tool field type"));
+        return Err(syn::Error::new_spanned(path, "unsupported tool field type"));
     };
     match segment.ident.to_string().as_str() {
         "Option" => {
-            let Some(inner) = inner_type(segment) else {
-                return Err(syn::Error::new_spanned(
-                    segment,
-                    "Option fields need one inner type",
-                ));
-            };
-            let (schema, _) = schema_for_type(inner)?;
+            let (schema, _) = schema_for_type(inner_type(segment)?)?;
             Ok((schema, true))
         }
         "Vec" => {
-            let Some(inner) = inner_type(segment) else {
-                return Err(syn::Error::new_spanned(
-                    segment,
-                    "Vec fields need one inner type",
-                ));
-            };
-            let (inner, _) = schema_for_type(inner)?;
-            Ok((
-                quote! {
-                    serde_json::json!({ "type": "array", "items": #inner })
-                },
-                false,
-            ))
+            let (items, _) = schema_for_type(inner_type(segment)?)?;
+            Ok((quote! { "type": "array", "items": { #items } }, false))
         }
-        "String" | "str" | "PathBuf" => Ok((typed("string"), false)),
-        "bool" => Ok((typed("boolean"), false)),
+        "String" | "PathBuf" => Ok((quote! { "type": "string" }, false)),
+        "bool" => Ok((quote! { "type": "boolean" }, false)),
         "i8" | "i16" | "i32" | "i64" | "i128" | "isize" | "u8" | "u16" | "u32" | "u64" | "u128"
-        | "usize" => Ok((typed("integer"), false)),
-        "f32" | "f64" => Ok((typed("number"), false)),
+        | "usize" => Ok((quote! { "type": "integer" }, false)),
+        "f32" | "f64" => Ok((quote! { "type": "number" }, false)),
         other => Err(syn::Error::new_spanned(
             segment,
-            format!("unsupported Tool field type: {other}"),
+            format!("unsupported tool field type: {other}"),
         )),
     }
 }
 
-fn typed(ty: &'static str) -> TokenStream2 {
-    quote! { serde_json::json!({ "type": #ty }) }
-}
-
-fn inner_type(segment: &PathSegment) -> Option<&Type> {
-    let PathArguments::AngleBracketed(args) = &segment.arguments else {
-        return None;
-    };
-    match args.args.first() {
-        Some(GenericArgument::Type(ty)) if args.args.len() == 1 => Some(ty),
-        _ => None,
+fn inner_type(segment: &PathSegment) -> syn::Result<&Type> {
+    if let PathArguments::AngleBracketed(args) = &segment.arguments
+        && args.args.len() == 1
+        && let Some(GenericArgument::Type(ty)) = args.args.first()
+    {
+        return Ok(ty);
     }
+    Err(syn::Error::new_spanned(
+        segment,
+        format!("{} fields need one inner type", segment.ident),
+    ))
 }
