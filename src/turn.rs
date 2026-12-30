@@ -188,7 +188,7 @@ impl Turn {
             model,
             chat.messages(),
             chat.tools.specs(tools),
-            chat.tools.instruction(),
+            &chat.tools.instruction(),
             move |event| {
                 stream.send(TurnEvent::Stream(event));
             },

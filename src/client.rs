@@ -72,8 +72,10 @@ impl LlmClient {
             base_url.trim_end_matches('/').trim_end_matches("/v1")
         );
         let api_key = std::env::var("ANTHROPIC_AUTH_TOKEN").ok();
-        let system_prompt = home_dir()
-            .and_then(|home| std::fs::read_to_string(home.join(".umbra").join("system.md")).ok())
+        let system_prompt = [std::env::current_dir().ok(), home_dir()]
+            .into_iter()
+            .flatten()
+            .find_map(|base| std::fs::read_to_string(base.join(".umbra").join("system.md")).ok())
             .map(|prompt| prompt.trim().to_string())
             .filter(|prompt| !prompt.is_empty());
         Self {

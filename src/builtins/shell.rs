@@ -9,7 +9,7 @@ use tools::{Tool, ToolResult, ToolSchema};
 const MAX_OUTPUT_BYTES: usize = 1024 * 1024;
 const DEFAULT_TIMEOUT_SECS: u64 = 10;
 
-/// Run a `sh` command
+/// Run a `sh` command.
 #[derive(Deserialize, ToolSchema)]
 #[tool(approval)]
 pub struct ShellCommand {
