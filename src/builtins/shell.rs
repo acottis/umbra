@@ -3,7 +3,7 @@ use std::time::Duration;
 
 use super::truncate;
 use serde::Deserialize;
-use tokio::process::Command;
+use tokio::{process::Command, time::timeout};
 use tools::{Tool, ToolResult};
 
 const MAX_OUTPUT_BYTES: usize = 1024 * 1024;
@@ -37,13 +37,13 @@ impl ShellCommand {
             .spawn()
             .map_err(|e| format!("could not run '{}': {e}", self.command))?;
         let duration = Duration::from_secs(self.timeout_secs.unwrap_or(DEFAULT_TIMEOUT_SECS));
-        let output = match tokio::time::timeout(duration, child.wait_with_output()).await {
+        let output = match timeout(duration, child.wait_with_output()).await {
             Ok(Ok(output)) => output,
             Ok(Err(e)) => return Err(format!("could not run '{}': {e}", self.command)),
             Err(_) => {
                 return Err(format!(
                     "command timed out after {}s: {}",
-                    timeout.as_secs(),
+                    duration.as_secs(),
                     self.command
                 ));
             }
