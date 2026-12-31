@@ -1,5 +1,3 @@
-use tools::{ToolRegistry, ToolSpec};
-
 #[derive(Default)]
 pub struct Tools {
     enabled: bool,
@@ -14,7 +12,7 @@ impl Tools {
         if self.enabled { "agent" } else { "ask" }
     }
 
-    pub fn specs<'a>(&self, registry: &'a ToolRegistry) -> &'a [ToolSpec] {
+    pub fn specs<'a>(&self, registry: &'a tools::Registry) -> &'a [tools::Spec] {
         if self.enabled { registry.specs() } else { &[] }
     }
 

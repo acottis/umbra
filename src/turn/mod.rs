@@ -5,7 +5,6 @@ use tokio::task::JoinHandle;
 use crate::chat::{Chat, Outcome, ToolCall, ToolOutput};
 use crate::client::{LlmClient, Model, StreamEvent};
 use crate::event::AppEvent;
-use tools::ToolRegistry;
 
 pub enum TurnEvent {
     Stream(StreamEvent),
@@ -55,7 +54,7 @@ impl DecidedToolCall {
         Self::new(call, true, None)
     }
 
-    fn run(self, tools: &ToolRegistry) -> impl Future<Output = ToolOutput> + use<> {
+    fn run(self, tools: &tools::Registry) -> impl Future<Output = ToolOutput> + use<> {
         let Self {
             call,
             approved,
@@ -144,7 +143,7 @@ impl Turn {
         }
     }
 
-    pub fn decide(&mut self, approved: bool, comment: Option<String>, tools: &ToolRegistry) {
+    pub fn decide(&mut self, approved: bool, comment: Option<String>, tools: &tools::Registry) {
         if !self.awaiting_approval() {
             return;
         }
@@ -161,7 +160,7 @@ impl Turn {
         &mut self,
         approved: bool,
         mut comment: Option<String>,
-        tools: &ToolRegistry,
+        tools: &tools::Registry,
     ) {
         if !self.awaiting_approval() {
             return;
@@ -174,7 +173,13 @@ impl Turn {
         self.run_decided(tools);
     }
 
-    pub fn start(&mut self, chat: &mut Chat, llm: &LlmClient, model: &Model, tools: &ToolRegistry) {
+    pub fn start(
+        &mut self,
+        chat: &mut Chat,
+        llm: &LlmClient,
+        model: &Model,
+        tools: &tools::Registry,
+    ) {
         chat.begin_turn();
         let handle = self.handle();
         let stream = handle.clone();
@@ -215,7 +220,7 @@ impl Turn {
         chat: &mut Chat,
         llm: &LlmClient,
         model: &Model,
-        tools: &ToolRegistry,
+        tools: &tools::Registry,
     ) {
         if epoch != self.epoch {
             return;
@@ -247,7 +252,7 @@ impl Turn {
         }
     }
 
-    fn finish(&mut self, chat: &mut Chat, tools: &ToolRegistry) {
+    fn finish(&mut self, chat: &mut Chat, tools: &tools::Registry) {
         if self.collected.is_empty() {
             chat.end_turn();
             return;
@@ -263,7 +268,7 @@ impl Turn {
         }
     }
 
-    fn run_decided(&mut self, tools: &ToolRegistry) {
+    fn run_decided(&mut self, tools: &tools::Registry) {
         let runs: Vec<_> = self
             .decided
             .drain(..)

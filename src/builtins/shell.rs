@@ -4,13 +4,13 @@ use std::time::Duration;
 use super::{CommandOutput, truncate};
 use serde::Deserialize;
 use tokio::{process::Command, time::timeout};
-use tools::{Tool, ToolSchema};
+use tools::{Schema, Tool};
 
 const MAX_OUTPUT_BYTES: usize = 1024 * 1024;
 const DEFAULT_TIMEOUT_SECS: u64 = 10;
 
 /// Run a `sh` command.
-#[derive(Deserialize, ToolSchema)]
+#[derive(Deserialize, Schema)]
 #[tool(approval)]
 pub struct ShellCommand {
     /// Working directory to run in. Defaults to the current directory.

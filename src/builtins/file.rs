@@ -2,10 +2,10 @@ use std::path::Path;
 
 use serde::Deserialize;
 use tokio::io::{AsyncBufReadExt, BufReader};
-use tools::{Tool, ToolSchema};
+use tools::{Schema, Tool};
 
 /// Open a file when given a full path and return a window of its lines. Lines longer than 2000 characters are truncated.
-#[derive(Deserialize, ToolSchema)]
+#[derive(Deserialize, Schema)]
 pub struct OpenFile {
     /// Full path of the file to open.
     path: String,
@@ -63,7 +63,7 @@ impl Tool for OpenFile {
 }
 
 /// Create a file, or replace the whole contents of an existing one. Missing parent directories are created.
-#[derive(Deserialize, ToolSchema)]
+#[derive(Deserialize, Schema)]
 #[tool(approval)]
 pub struct WriteFile {
     /// Full path of the file to write.
@@ -96,7 +96,7 @@ impl Tool for WriteFile {
 }
 
 /// Replace one exact occurrence of old_string with new_string in an existing file. Fails unless old_string matches exactly once.
-#[derive(Deserialize, ToolSchema)]
+#[derive(Deserialize, Schema)]
 #[tool(approval)]
 pub struct EditFile {
     /// Full path of the file to edit.
@@ -108,7 +108,7 @@ pub struct EditFile {
 }
 
 /// Delete a file. Fails if the path is a directory or does not exist.
-#[derive(Deserialize, ToolSchema)]
+#[derive(Deserialize, Schema)]
 #[tool(approval)]
 pub struct DeleteFile {
     /// Full path of the file to delete.

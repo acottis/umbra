@@ -33,7 +33,6 @@ use ratatui::{DefaultTerminal, Frame};
 use skills::SkillRegistry;
 use tab::Tab;
 use tab::command::{ArgSource, Command};
-use tools::ToolRegistry;
 use ui::{Highlighter, TabAction, TabInfo, TabsBar, tab_action};
 
 struct TerminalModes;
@@ -69,7 +68,7 @@ struct App {
     registry: Arc<SkillRegistry>,
     events: Events,
     llm: LlmClient,
-    tools: ToolRegistry,
+    tools: tools::Registry,
     sessions: Vec<String>,
     quit_pending: bool,
     running: bool,
@@ -92,7 +91,7 @@ impl App {
             registry,
             events,
             llm,
-            tools: ToolRegistry::new()
+            tools: tools::Registry::new()
                 .add::<OpenFile>()
                 .add::<EditFile>()
                 .add::<WriteFile>()

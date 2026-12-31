@@ -4,7 +4,7 @@ use crate::chat::{ChatMessage, Message, Outcome, ToolCall, ToolOutput};
 use crate::paths::home_dir;
 use serde::Deserialize;
 use serde_json::{Value, json};
-use tools::{Part, ToolSpec};
+use tools::Part;
 
 #[derive(Clone, Copy, PartialEq)]
 pub enum Effort {
@@ -131,7 +131,7 @@ impl LlmClient {
         &self,
         model: &Model,
         messages: &[Message],
-        tools: &[ToolSpec],
+        tools: &[tools::Spec],
         instruction: &str,
         emit: F,
     ) -> impl Future<Output = Result<(), String>> + Send + use<F>
@@ -396,7 +396,7 @@ pub enum StreamEvent {
     Usage(u32),
 }
 
-fn provider_tool(spec: &ToolSpec) -> Value {
+fn provider_tool(spec: &tools::Spec) -> Value {
     json!({
         "type": "function",
         "name": spec.name,

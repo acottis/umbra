@@ -20,7 +20,6 @@ use completion::Completer;
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use input::InputEditor;
 use tokio::sync::mpsc::UnboundedSender;
-use tools::ToolRegistry;
 
 #[cfg(windows)]
 const SHELL: &[&str] = &["powershell", "-NoProfile", "-NonInteractive", "-Command"];
@@ -108,7 +107,7 @@ impl Tab {
         &mut self,
         key: KeyEvent,
         llm: &LlmClient,
-        tools: &ToolRegistry,
+        tools: &tools::Registry,
     ) -> Option<Command> {
         let ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
         let alt = key.modifiers.contains(KeyModifiers::ALT);
@@ -269,7 +268,7 @@ impl Tab {
         self.session_name = Some(name);
     }
 
-    fn submit(&mut self, llm: &LlmClient, tools: &ToolRegistry) -> Option<Command> {
+    fn submit(&mut self, llm: &LlmClient, tools: &tools::Registry) -> Option<Command> {
         let text = self.input.text().trim().to_string();
         let command = command::parse(&text);
         if (text.is_empty() && self.pending_images.is_empty())
