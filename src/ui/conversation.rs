@@ -90,8 +90,8 @@ fn message_lines(
             Cow::Owned(format!("{} {}", call.name, call.arguments)),
         ),
         Message::ToolOutput(out) => {
-            let text = out.text().into_owned().replace('\t', "    ");
-            let body_style = if out.output.is_err() {
+            let text = out.text().replace('\t', "    ");
+            let body_style = if out.is_error() {
                 plain.fg(Color::Red)
             } else {
                 plain
@@ -117,7 +117,12 @@ fn message_lines(
     } else {
         (label_style, body_style)
     };
-    let markdown = !dimmed && matches!(msg, Message::Chat(m) if m.role != Role::Developer);
+    let markdown = !dimmed
+        && match msg {
+            Message::Chat(m) => m.role != Role::Developer,
+            Message::Notice(_) => true,
+            _ => false,
+        };
     let mut lines: Vec<Line> = if markdown {
         highlighter.markdown_lines(state, &body[from..])
     } else {
@@ -433,7 +438,13 @@ impl ConversationView {
     ) {
         let rewind_changed = self.rewind != rewind;
         self.rewind = rewind;
-        let stable = width == self.width && messages.len() == self.layout.len() && !rewind_changed;
+        let unchanged = width == self.width && !rewind_changed;
+        let stable = unchanged && messages.len() == self.layout.len();
+        let keep = if unchanged && messages.len() > self.layout.len() {
+            self.layout.len().saturating_sub(1)
+        } else {
+            0
+        };
         if messages.len() != self.layout.len() {
             self.follow = true;
         }
@@ -447,8 +458,8 @@ impl ConversationView {
             }
             return;
         }
-        self.layout.clear();
-        for (index, msg) in messages.iter().enumerate() {
+        self.layout.truncate(keep);
+        for (index, msg) in messages.iter().enumerate().skip(keep) {
             let mut state = highlighter.markdown_state();
             self.layout
                 .push(self.layout_message(msg, index, 0, highlighter, &mut state));

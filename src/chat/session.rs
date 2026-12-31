@@ -8,7 +8,7 @@ use time::format_description::well_known::Rfc3339;
 use crate::chat::Message;
 use crate::paths::home_dir;
 
-const VERSION: u32 = 1;
+const VERSION: u32 = 2;
 
 #[derive(Deserialize)]
 pub struct Session {

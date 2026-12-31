@@ -4,11 +4,11 @@ use futures_util::future::join_all;
 use tokio::sync::mpsc::UnboundedSender;
 use tokio::task::JoinHandle;
 
-use crate::chat::{Chat, ToolCall, ToolOutput};
+use crate::chat::{Chat, Outcome, ToolCall, ToolOutput};
 use crate::client::{LlmClient, Model, StreamEvent};
 use crate::event::AppEvent;
 pub use comment::Comment;
-use tools::{ToolError, ToolRegistry};
+use tools::ToolRegistry;
 
 pub enum TurnEvent {
     Stream(StreamEvent),
@@ -66,14 +66,14 @@ impl DecidedToolCall {
         } = self;
         let run = approved.then(|| tools.start(&call.name, &call.arguments));
         async move {
-            let output = match run {
-                Some(run) => run.await,
-                None => Err(ToolError::Declined(call.name.clone())),
+            let outcome = match run {
+                Some(run) => run.await.map_or_else(Outcome::Failed, Outcome::Done),
+                None => Outcome::Declined,
             };
             ToolOutput {
                 call_id: call.call_id,
                 name: call.name,
-                output,
+                outcome,
                 comment,
             }
         }

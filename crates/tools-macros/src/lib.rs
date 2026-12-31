@@ -29,8 +29,9 @@ use syn::{
 ///
 /// impl Tool for WriteFile {
 ///     type Ctx = ();
+///     type Output = String;
 ///
-///     async fn run(self, _ctx: &()) -> Result<ToolResult, String> {
+///     async fn run(self, _ctx: &()) -> Result<String, String> {
 ///         ...
 ///     }
 /// }

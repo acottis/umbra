@@ -20,6 +20,11 @@ use input::InputEditor;
 use tokio::sync::mpsc::UnboundedSender;
 use tools::ToolRegistry;
 
+#[cfg(windows)]
+const SHELL: &[&str] = &["powershell", "-NoProfile", "-NonInteractive", "-Command"];
+#[cfg(not(windows))]
+const SHELL: &[&str] = &["sh", "-c"];
+
 pub struct Tab {
     pub id: u64,
     pub chat: Chat,
@@ -207,6 +212,31 @@ impl Tab {
         match self.skills.activate(name, &mut self.active_skills) {
             Ok(content) => self.chat.push_developer(content),
             Err(e) => self.chat.notice(e.to_string()),
+        }
+    }
+
+    pub fn run_shell(&mut self, command: String, send: bool) {
+        let output = std::process::Command::new(SHELL[0])
+            .args(&SHELL[1..])
+            .arg(&command)
+            .stdin(std::process::Stdio::null())
+            .output();
+        let text = match output {
+            Ok(output) => {
+                let mut text = String::from_utf8_lossy(&[output.stdout, output.stderr].concat())
+                    .trim_end()
+                    .replace('\t', "    ");
+                if !output.status.success() {
+                    text.push_str(&format!("\n{}", output.status));
+                }
+                text
+            }
+            Err(e) => e.to_string(),
+        };
+        if send {
+            self.chat.push_developer(format!("$ {command}\n{text}"));
+        } else {
+            self.chat.notice(text);
         }
     }
 

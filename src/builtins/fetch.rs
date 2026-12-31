@@ -1,4 +1,4 @@
-use std::fmt::Display;
+use std::fmt::{self, Display, Formatter};
 use std::time::Duration;
 
 use super::truncate;
@@ -11,9 +11,9 @@ use reqwest::{
 };
 use scraper::{ElementRef, Html, Node};
 use serde::Deserialize;
-use tools::{Tool, ToolResult, ToolSchema};
+use tools::{IntoOutput, Part, Tool, ToolSchema};
 
-const MAX_BYTES: usize = 10 * 1024 * 1024;
+const MAX_BYTES: usize = 15 * 1024 * 1024;
 const MAX_TEXT_BYTES: usize = 500 * 1024;
 
 /// Fetch a URL with an HTTP GET and return its response body as text.
@@ -32,17 +32,47 @@ pub struct Fetch {
     url: String,
 }
 
+pub enum Fetched {
+    Text(String),
+    Image {
+        url: String,
+        mime: String,
+        data_url: String,
+    },
+}
+
+impl Display for Fetched {
+    fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Text(text) => f.write_str(text),
+            Self::Image { url, mime, .. } => write!(f, "Fetched '{url}' as a {mime} image."),
+        }
+    }
+}
+
+impl IntoOutput for Fetched {
+    fn parts(self) -> Vec<Part> {
+        let text = Part::Text(self.to_string());
+        match self {
+            Self::Text(_) => vec![text],
+            Self::Image { data_url, .. } => vec![text, Part::Image(data_url)],
+        }
+    }
+}
+
 impl Tool for Fetch {
     type Ctx = Client;
+    type Output = Fetched;
 
-    async fn run(self, http: &Client) -> Result<ToolResult, String> {
+    async fn run(self, http: &Client) -> Result<Fetched, String> {
         let response = self.request(http).await?;
         match content(&response) {
             Content::Image(mime) => {
                 let body = self.download(response).await?;
-                Ok(ToolResult {
-                    text: format!("Fetched '{}' as a {mime} image.", self.url),
-                    images: vec![format!("data:{mime};base64,{}", STANDARD.encode(&body))],
+                Ok(Fetched::Image {
+                    data_url: format!("data:{mime};base64,{}", STANDARD.encode(&body)),
+                    url: self.url,
+                    mime,
                 })
             }
             Content::Unsupported(mime) => Err(format!(
@@ -63,7 +93,7 @@ impl Tool for Fetch {
                 } else {
                     truncate(&text, MAX_TEXT_BYTES)
                 };
-                Ok(ToolResult::text(text))
+                Ok(Fetched::Text(text))
             }
         }
     }

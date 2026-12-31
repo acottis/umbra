@@ -2,7 +2,7 @@ use std::path::Path;
 
 use serde::Deserialize;
 use tokio::io::{AsyncBufReadExt, BufReader};
-use tools::{Tool, ToolResult, ToolSchema};
+use tools::{Tool, ToolSchema};
 
 /// Open a file when given a full path and return a window of its lines. Lines longer than 2000 characters are truncated.
 #[derive(Deserialize, ToolSchema)]
@@ -17,8 +17,9 @@ pub struct OpenFile {
 
 impl Tool for OpenFile {
     type Ctx = ();
+    type Output = String;
 
-    async fn run(self, _ctx: &()) -> Result<ToolResult, String> {
+    async fn run(self, _ctx: &()) -> Result<String, String> {
         let file = tokio::fs::File::open(&self.path)
             .await
             .map_err(|e| format!("could not read '{}': {e}", self.path))?;
@@ -57,7 +58,7 @@ impl Tool for OpenFile {
                 Err(e) => return Err(format!("could not read '{}': {e}", self.path)),
             }
         }
-        Ok(ToolResult::text(out.join("\n")))
+        Ok(out.join("\n"))
     }
 }
 
@@ -73,8 +74,9 @@ pub struct WriteFile {
 
 impl Tool for WriteFile {
     type Ctx = ();
+    type Output = String;
 
-    async fn run(self, _ctx: &()) -> Result<ToolResult, String> {
+    async fn run(self, _ctx: &()) -> Result<String, String> {
         if let Some(parent) = Path::new(&self.path).parent()
             && !parent.as_os_str().is_empty()
         {
@@ -84,14 +86,12 @@ impl Tool for WriteFile {
         }
         tokio::fs::write(&self.path, &self.content)
             .await
-            .map(|()| {
-                ToolResult::text(format!(
-                    "wrote {} bytes to '{}'",
-                    self.content.len(),
-                    self.path
-                ))
-            })
-            .map_err(|e| format!("could not write '{}': {e}", self.path))
+            .map_err(|e| format!("could not write '{}': {e}", self.path))?;
+        Ok(format!(
+            "wrote {} bytes to '{}'",
+            self.content.len(),
+            self.path
+        ))
     }
 }
 
@@ -117,19 +117,21 @@ pub struct DeleteFile {
 
 impl Tool for DeleteFile {
     type Ctx = ();
+    type Output = String;
 
-    async fn run(self, _ctx: &()) -> Result<ToolResult, String> {
+    async fn run(self, _ctx: &()) -> Result<String, String> {
         tokio::fs::remove_file(&self.path)
             .await
-            .map(|()| ToolResult::text(format!("deleted '{}'", self.path)))
-            .map_err(|e| format!("could not delete '{}': {e}", self.path))
+            .map_err(|e| format!("could not delete '{}': {e}", self.path))?;
+        Ok(format!("deleted '{}'", self.path))
     }
 }
 
 impl Tool for EditFile {
     type Ctx = ();
+    type Output = String;
 
-    async fn run(self, _ctx: &()) -> Result<ToolResult, String> {
+    async fn run(self, _ctx: &()) -> Result<String, String> {
         if self.old_string.is_empty() {
             return Err(format!(
                 "could not edit '{}': old_string is empty",
@@ -144,13 +146,15 @@ impl Tool for EditFile {
                 "could not edit '{}': old_string not found",
                 self.path
             )),
-            1 => tokio::fs::write(
-                &self.path,
-                text.replacen(&self.old_string, &self.new_string, 1),
-            )
-            .await
-            .map(|()| ToolResult::text(format!("edited '{}'", self.path)))
-            .map_err(|e| format!("could not edit '{}': {e}", self.path)),
+            1 => {
+                tokio::fs::write(
+                    &self.path,
+                    text.replacen(&self.old_string, &self.new_string, 1),
+                )
+                .await
+                .map_err(|e| format!("could not edit '{}': {e}", self.path))?;
+                Ok(format!("edited '{}'", self.path))
+            }
             n => Err(format!(
                 "could not edit '{}': old_string matches {n} times; include more surrounding text so it matches once",
                 self.path

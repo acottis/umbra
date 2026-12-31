@@ -224,6 +224,7 @@ impl App {
                 .active_tab()
                 .chat
                 .notice("usage: /load <name>".to_string()),
+            Command::Shell { command, send } => self.active_tab().run_shell(command, send),
         }
     }
 

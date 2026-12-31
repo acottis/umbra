@@ -4,7 +4,8 @@ pub mod session;
 use std::borrow::Cow;
 
 use serde::{Deserialize, Serialize};
-use tools::{ToolError, ToolResult};
+
+use tools::Output;
 
 use mode::Tools;
 
@@ -26,30 +27,37 @@ pub struct ToolCall {
 }
 
 #[derive(Serialize, Deserialize)]
+pub enum Outcome {
+    Done(Output),
+    Failed(String),
+    Declined,
+}
+
+#[derive(Serialize, Deserialize)]
 pub struct ToolOutput {
     pub call_id: String,
     pub name: String,
-    pub output: Result<ToolResult, ToolError>,
+    pub outcome: Outcome,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub comment: Option<String>,
 }
 
 impl ToolOutput {
+    pub fn is_error(&self) -> bool {
+        !matches!(self.outcome, Outcome::Done(_))
+    }
+
     pub fn text(&self) -> Cow<'_, str> {
-        let text = match &self.output {
-            Ok(result) => Cow::Borrowed(result.text.as_str()),
-            Err(e) => Cow::Owned(format!(
-                "error: {}",
-                match e {
-                    ToolError::InvalidArguments(e) => format!("invalid arguments: {e}"),
-                    ToolError::UnknownTool(name) => format!("unknown tool '{name}'"),
-                    ToolError::Declined(name) => format!("user declined the tool call '{name}'"),
-                    ToolError::Failed(e) => e.clone(),
-                }
+        let text = match &self.outcome {
+            Outcome::Done(output) => output.text(),
+            Outcome::Failed(e) => Cow::Owned(format!("error: {e}")),
+            Outcome::Declined => Cow::Owned(format!(
+                "error: user declined the tool call '{}'",
+                self.name
             )),
         };
         match &self.comment {
-            Some(comment) => Cow::Owned(format!("{text}. user comment: {comment}")),
+            Some(comment) => Cow::Owned(format!("{text}\nuser comment: {comment}")),
             None => text,
         }
     }

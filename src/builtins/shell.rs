@@ -1,10 +1,10 @@
 use std::process::Stdio;
 use std::time::Duration;
 
-use super::truncate;
+use super::{CommandOutput, truncate};
 use serde::Deserialize;
 use tokio::{process::Command, time::timeout};
-use tools::{Tool, ToolResult, ToolSchema};
+use tools::{Tool, ToolSchema};
 
 const MAX_OUTPUT_BYTES: usize = 1024 * 1024;
 const DEFAULT_TIMEOUT_SECS: u64 = 10;
@@ -23,8 +23,9 @@ pub struct ShellCommand {
 
 impl Tool for ShellCommand {
     type Ctx = ();
+    type Output = CommandOutput;
 
-    async fn run(self, _ctx: &()) -> Result<ToolResult, String> {
+    async fn run(self, _ctx: &()) -> Result<CommandOutput, String> {
         let mut command = Command::new("sh");
         command
             .arg("-c")
@@ -50,17 +51,11 @@ impl Tool for ShellCommand {
                 ));
             }
         };
-        let mut text = format!("exit code: {}", output.status.code().unwrap_or(-1));
-        let stdout = String::from_utf8_lossy(&output.stdout);
-        let stderr = String::from_utf8_lossy(&output.stderr);
-        if !stdout.is_empty() {
-            text.push_str("\nstdout:\n");
-            text.push_str(&stdout);
+        CommandOutput {
+            code: output.status.code().unwrap_or(-1),
+            stdout: truncate(&String::from_utf8_lossy(&output.stdout), MAX_OUTPUT_BYTES),
+            stderr: truncate(&String::from_utf8_lossy(&output.stderr), MAX_OUTPUT_BYTES),
         }
-        if !stderr.is_empty() {
-            text.push_str("\nstderr:\n");
-            text.push_str(&stderr);
-        }
-        Ok(ToolResult::text(truncate(&text, MAX_OUTPUT_BYTES)))
+        .checked()
     }
 }

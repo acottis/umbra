@@ -1,10 +1,10 @@
 use std::time::Duration;
 
-use crate::chat::{ChatMessage, Message, ToolCall, ToolOutput};
+use crate::chat::{ChatMessage, Message, Outcome, ToolCall, ToolOutput};
 use crate::paths::home_dir;
 use serde::Deserialize;
 use serde_json::{Value, json};
-use tools::ToolSpec;
+use tools::{Part, ToolSpec};
 
 #[derive(Clone, Copy, PartialEq)]
 pub enum Effort {
@@ -426,10 +426,24 @@ fn content(m: &ChatMessage) -> Value {
 }
 
 fn tool_output(out: &ToolOutput) -> Value {
-    match &out.output {
-        Ok(result) if !result.images.is_empty() => {
-            let mut parts = vec![text_part(&out.text())];
-            parts.extend(result.images.iter().map(|url| image_part(url)));
+    match &out.outcome {
+        Outcome::Done(output)
+            if output
+                .parts
+                .iter()
+                .any(|part| matches!(part, Part::Image(_))) =>
+        {
+            let mut parts: Vec<_> = output
+                .parts
+                .iter()
+                .map(|part| match part {
+                    Part::Text(text) => text_part(text),
+                    Part::Image(url) => image_part(url),
+                })
+                .collect();
+            if let Some(comment) = &out.comment {
+                parts.push(text_part(&format!("user comment: {comment}")));
+            }
             json!(parts)
         }
         _ => json!(out.text()),

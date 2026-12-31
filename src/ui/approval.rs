@@ -9,6 +9,8 @@ use ratatui::{
     widgets::{Block, Paragraph, Widget, Wrap},
 };
 
+const ARGUMENTS_LIMIT: usize = 2000;
+
 pub struct ApprovalBar<'a> {
     pub calls: &'a [ToolCall],
     pub selected: usize,
@@ -55,12 +57,16 @@ impl ApprovalBar<'_> {
                 },
             ),
         ];
+        let arguments = &call.arguments[..call.arguments.floor_char_boundary(ARGUMENTS_LIMIT)];
         spans.extend(
             self.highlighter
-                .json_spans(&call.arguments)
+                .json_spans(arguments)
                 .into_iter()
                 .map(|span| if selected { span.bold() } else { span }),
         );
+        if arguments.len() < call.arguments.len() {
+            spans.push(Span::styled("…", Style::default().fg(Color::DarkGray)));
+        }
         Line::from(spans)
     }
 }
