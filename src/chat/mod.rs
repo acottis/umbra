@@ -56,10 +56,16 @@ impl ToolOutput {
                 self.name
             )),
         };
-        match &self.comment {
-            Some(comment) => Cow::Owned(format!("{text}\nuser comment: {comment}")),
+        match self.comment_text() {
+            Some(comment) => Cow::Owned(format!("{text} {comment}")),
             None => text,
         }
+    }
+
+    pub fn comment_text(&self) -> Option<String> {
+        self.comment
+            .as_ref()
+            .map(|comment| format!("user comment: {comment}"))
     }
 }
 

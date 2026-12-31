@@ -441,8 +441,8 @@ fn tool_output(out: &ToolOutput) -> Value {
                     Part::Image(url) => image_part(url),
                 })
                 .collect();
-            if let Some(comment) = &out.comment {
-                parts.push(text_part(&format!("user comment: {comment}")));
+            if let Some(comment) = out.comment_text() {
+                parts.push(text_part(&comment));
             }
             json!(parts)
         }

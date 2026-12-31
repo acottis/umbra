@@ -290,7 +290,7 @@ impl App {
             }
             Some(Ok(Event::Paste(text))) => {
                 let tab = self.active_tab();
-                if !tab.turn.comment.paste(&text) {
+                if !tab.comment.paste(&text) {
                     tab.input.insert_str(&text);
                 }
                 true

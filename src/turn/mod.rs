@@ -1,5 +1,3 @@
-mod comment;
-
 use futures_util::future::join_all;
 use tokio::sync::mpsc::UnboundedSender;
 use tokio::task::JoinHandle;
@@ -7,7 +5,6 @@ use tokio::task::JoinHandle;
 use crate::chat::{Chat, Outcome, ToolCall, ToolOutput};
 use crate::client::{LlmClient, Model, StreamEvent};
 use crate::event::AppEvent;
-pub use comment::Comment;
 use tools::ToolRegistry;
 
 pub enum TurnEvent {
@@ -84,7 +81,6 @@ pub struct Turn {
     pending: Vec<ToolCall>,
     decided: Vec<DecidedToolCall>,
     selected: usize,
-    pub comment: Comment,
     collected: Vec<ToolCall>,
     handle: Option<JoinHandle<()>>,
     epoch: u64,
@@ -99,7 +95,6 @@ impl Turn {
             pending: Vec::new(),
             decided: Vec::new(),
             selected: 0,
-            comment: Comment::default(),
             collected: Vec::new(),
             handle: None,
             epoch: 0,
@@ -149,12 +144,11 @@ impl Turn {
         }
     }
 
-    pub fn decide(&mut self, approved: bool, tools: &ToolRegistry) {
+    pub fn decide(&mut self, approved: bool, comment: Option<String>, tools: &ToolRegistry) {
         if !self.awaiting_approval() {
             return;
         }
         let call = self.pending.remove(self.selected);
-        let comment = self.comment.take();
         self.decided
             .push(DecidedToolCall::new(call, approved, comment));
         self.selected = self.selected.min(self.pending.len().saturating_sub(1));
@@ -163,11 +157,15 @@ impl Turn {
         }
     }
 
-    pub fn decide_all(&mut self, approved: bool, tools: &ToolRegistry) {
+    pub fn decide_all(
+        &mut self,
+        approved: bool,
+        mut comment: Option<String>,
+        tools: &ToolRegistry,
+    ) {
         if !self.awaiting_approval() {
             return;
         }
-        let mut comment = self.comment.take();
         self.decided.extend(
             self.pending
                 .drain(..)
@@ -198,7 +196,6 @@ impl Turn {
         self.pending.clear();
         self.decided.clear();
         self.selected = 0;
-        self.comment = Comment::default();
         self.collected.clear();
         self.context_used = None;
     }

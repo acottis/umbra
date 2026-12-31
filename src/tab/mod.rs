@@ -1,5 +1,6 @@
 mod clipboard;
 pub mod command;
+mod comment;
 mod completion;
 mod input;
 
@@ -14,6 +15,7 @@ use crate::skills::SkillRegistry;
 use crate::turn::Turn;
 use crate::ui::{ConversationView, InputBoxState};
 use command::Command;
+pub use comment::Comment;
 use completion::Completer;
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use input::InputEditor;
@@ -29,6 +31,7 @@ pub struct Tab {
     pub id: u64,
     pub chat: Chat,
     pub input: InputEditor,
+    pub comment: Comment,
     pub input_state: InputBoxState,
     pub view: ConversationView,
     pub completer: Completer,
@@ -54,6 +57,7 @@ impl Tab {
             id,
             chat: Chat::default(),
             input: InputEditor::default(),
+            comment: Comment::default(),
             input_state: InputBoxState::default(),
             view: ConversationView::default(),
             completer: Completer::default(),
@@ -84,6 +88,7 @@ impl Tab {
     }
 
     pub fn cancel(&mut self) {
+        self.comment = Comment::default();
         self.turn.cancel(&mut self.chat);
     }
 
@@ -109,14 +114,14 @@ impl Tab {
         let alt = key.modifiers.contains(KeyModifiers::ALT);
         let shift = key.modifiers.contains(KeyModifiers::SHIFT);
         if self.turn.awaiting_approval() {
-            if self.turn.comment.on_key(key) {
+            if self.comment.on_key(key) {
                 return None;
             }
             match key.code {
-                KeyCode::Char('y') => self.turn.decide(true, tools),
-                KeyCode::Char('n') => self.turn.decide(false, tools),
-                KeyCode::Char('a') => self.turn.decide_all(true, tools),
-                KeyCode::Esc => self.turn.decide_all(false, tools),
+                KeyCode::Char('y') => self.turn.decide(true, self.comment.take(), tools),
+                KeyCode::Char('n') => self.turn.decide(false, self.comment.take(), tools),
+                KeyCode::Char('a') => self.turn.decide_all(true, self.comment.take(), tools),
+                KeyCode::Esc => self.turn.decide_all(false, self.comment.take(), tools),
                 KeyCode::Up => self.turn.select_up(),
                 KeyCode::Down => self.turn.select_down(),
                 _ => {}

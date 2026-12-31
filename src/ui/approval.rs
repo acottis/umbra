@@ -1,5 +1,5 @@
 use crate::chat::ToolCall;
-use crate::turn::Comment;
+use crate::tab::Comment;
 use crate::ui::Highlighter;
 use ratatui::{
     buffer::Buffer,
