@@ -161,7 +161,7 @@ impl Tab {
             KeyCode::Right => self.input.move_right(),
             KeyCode::Home => self.input.line_home(),
             KeyCode::End => self.input.line_end(),
-            KeyCode::BackTab if !streaming => self.chat.tools.toggle(),
+            KeyCode::BackTab => self.chat.tools.toggle(),
             KeyCode::Tab => {
                 self.completer.accept(&mut self.input);
             }
