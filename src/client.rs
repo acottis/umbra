@@ -224,45 +224,60 @@ impl Model {
     }
 }
 
+#[derive(Deserialize)]
+struct ModelList {
+    data: Vec<ModelEntry>,
+}
+
+#[derive(Deserialize)]
+struct ModelEntry {
+    id: String,
+    context_length: Option<u32>,
+    meta: Option<ModelMeta>,
+    reasoning: Option<Reasoning>,
+}
+
+#[derive(Deserialize)]
+struct ModelMeta {
+    n_ctx: Option<u32>,
+}
+
+#[derive(Deserialize)]
+struct Reasoning {
+    #[serde(default)]
+    supported_efforts: Vec<String>,
+}
+
 async fn fetch_model_info(request: reqwest::RequestBuilder, model: String) -> ModelInfo {
     let mut info = ModelInfo {
         model,
         ..Default::default()
     };
-    let Some(data) = list_models(request).await else {
+    let Ok(response) = request.send().await.and_then(|r| r.error_for_status()) else {
         return info;
     };
-    let available = data
-        .iter()
-        .filter_map(|m| m["id"].as_str().map(String::from))
-        .collect::<Vec<_>>();
-    info.available = (!available.is_empty()).then_some(available);
-    let Some(entry) = data.iter().find(|m| m["id"] == info.model) else {
+    let Ok(list) = response.json::<ModelList>().await else {
         return info;
     };
-    info.context_window = entry["context_length"]
-        .as_u64()
-        .or_else(|| entry["meta"]["n_ctx"].as_u64())
-        .and_then(|n| u32::try_from(n).ok());
-    info.efforts = entry["reasoning"]["supported_efforts"]
-        .as_array()
-        .map(|listed| {
-            listed
-                .iter()
-                .filter_map(Value::as_str)
-                .filter_map(parse_effort)
-                .collect::<Vec<_>>()
-        })
-        .filter(|efforts| !efforts.is_empty());
-    info
-}
-
-async fn list_models(request: reqwest::RequestBuilder) -> Option<Vec<Value>> {
-    let response = request.send().await.ok()?.error_for_status().ok()?;
-    match response.json::<Value>().await.ok()?["data"].take() {
-        Value::Array(data) => Some(data),
-        _ => None,
+    if let Some(entry) = list.data.iter().find(|m| m.id == info.model) {
+        info.context_window = entry
+            .context_length
+            .or(entry.meta.as_ref().and_then(|meta| meta.n_ctx));
+        info.efforts = entry
+            .reasoning
+            .as_ref()
+            .map(|reasoning| {
+                reasoning
+                    .supported_efforts
+                    .iter()
+                    .filter_map(|name| parse_effort(name))
+                    .collect::<Vec<_>>()
+            })
+            .filter(|efforts| !efforts.is_empty());
     }
+    let available: Vec<String> = list.data.into_iter().map(|m| m.id).collect();
+    info.available = (!available.is_empty()).then_some(available);
+    info
 }
 
 async fn run_stream<F>(request: reqwest::RequestBuilder, emit: F) -> Result<(), String>

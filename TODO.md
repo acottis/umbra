@@ -4,6 +4,5 @@
 - Permissions system
 - Tool to ask user with multi choice
 - !commands
-- client.rs model info struct
 - ToolOutput?!
 
