@@ -1,12 +1,8 @@
 mod builtins;
 mod chat;
 mod client;
-mod clipboard;
-mod command;
-mod completion;
-mod input;
+mod event;
 mod paths;
-mod session;
 mod skills;
 mod tab;
 mod turn;
@@ -20,8 +16,8 @@ use builtins::Powershell as Shell;
 #[cfg(not(windows))]
 use builtins::ShellCommand as Shell;
 use builtins::{CurrentDateTime, DeleteFile, EditFile, Fetch, OpenFile, WriteFile, http_client};
+use chat::session;
 use client::{EffortError, LlmClient, Model};
-use command::{ArgSource, Command};
 use crossterm::event::{
     DisableBracketedPaste, DisableMouseCapture, EnableBracketedPaste, EnableMouseCapture, Event,
     EventStream, KeyCode, KeyEvent, KeyEventKind, KeyModifiers,
@@ -31,12 +27,13 @@ use crossterm::event::{
     KeyboardEnhancementFlags, PopKeyboardEnhancementFlags, PushKeyboardEnhancementFlags,
 };
 use crossterm::execute;
+use event::{AppEvent, Events};
 use futures_util::StreamExt;
 use ratatui::{DefaultTerminal, Frame};
 use skills::SkillRegistry;
 use tab::Tab;
+use tab::command::{ArgSource, Command};
 use tools::ToolRegistry;
-use turn::{AppEvent, Events};
 use ui::{Highlighter, TabAction, TabInfo, TabsBar, tab_action};
 
 struct TerminalModes;
@@ -291,7 +288,10 @@ impl App {
                 true
             }
             Some(Ok(Event::Paste(text))) => {
-                self.active_tab().input.insert_str(&text);
+                let tab = self.active_tab();
+                if !tab.turn.comment.paste(&text) {
+                    tab.input.insert_str(&text);
+                }
                 true
             }
             Some(Ok(Event::Mouse(mouse))) => {

@@ -1,4 +1,3 @@
-use std::fmt;
 use std::future::Future;
 use std::pin::Pin;
 use std::sync::Arc;
@@ -52,17 +51,6 @@ pub enum ToolError {
     UnknownTool(String),
     Declined(String),
     Failed(String),
-}
-
-impl fmt::Display for ToolError {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            Self::InvalidArguments(e) => write!(f, "invalid arguments: {e}"),
-            Self::UnknownTool(name) => write!(f, "unknown tool '{name}'"),
-            Self::Declined(name) => write!(f, "user declined the tool call '{name}'"),
-            Self::Failed(e) => write!(f, "{e}"),
-        }
-    }
 }
 
 pub struct ToolSpec {

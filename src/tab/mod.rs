@@ -1,16 +1,22 @@
+mod clipboard;
+pub mod command;
+mod completion;
+mod input;
+
 use std::collections::BTreeSet;
 use std::sync::Arc;
 
+use crate::chat::session::{self, Session};
 use crate::chat::{Chat, Image, Message, Role};
 use crate::client::{LlmClient, Model};
-use crate::command::{self, Command};
-use crate::completion::Completer;
-use crate::input::InputEditor;
-use crate::session::{self, Session};
+use crate::event::AppEvent;
 use crate::skills::SkillRegistry;
-use crate::turn::{AppEvent, Turn};
+use crate::turn::Turn;
 use crate::ui::{ConversationView, InputBoxState};
+use command::Command;
+use completion::Completer;
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+use input::InputEditor;
 use tokio::sync::mpsc::UnboundedSender;
 use tools::ToolRegistry;
 
@@ -98,11 +104,14 @@ impl Tab {
         let alt = key.modifiers.contains(KeyModifiers::ALT);
         let shift = key.modifiers.contains(KeyModifiers::SHIFT);
         if self.turn.awaiting_approval() {
+            if self.turn.comment.on_key(key) {
+                return None;
+            }
             match key.code {
                 KeyCode::Char('y') => self.turn.decide(true, tools),
                 KeyCode::Char('n') => self.turn.decide(false, tools),
-                KeyCode::Char('a') => self.turn.approve_all(tools),
-                KeyCode::Esc => self.turn.deny_all(tools),
+                KeyCode::Char('a') => self.turn.decide_all(true, tools),
+                KeyCode::Esc => self.turn.decide_all(false, tools),
                 KeyCode::Up => self.turn.select_up(),
                 KeyCode::Down => self.turn.select_down(),
                 _ => {}
@@ -321,7 +330,7 @@ impl Tab {
     }
 
     fn paste_image(&mut self) {
-        match crate::clipboard::image() {
+        match clipboard::image() {
             Some(image) => self.pending_images.push(image),
             None => self.chat.notice("no image in clipboard".to_string()),
         }

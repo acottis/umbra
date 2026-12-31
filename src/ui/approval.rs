@@ -1,4 +1,5 @@
 use crate::chat::ToolCall;
+use crate::turn::Comment;
 use crate::ui::Highlighter;
 use ratatui::{
     buffer::Buffer,
@@ -11,22 +12,31 @@ use ratatui::{
 pub struct ApprovalBar<'a> {
     pub calls: &'a [ToolCall],
     pub selected: usize,
+    pub comment: &'a Comment,
     pub highlighter: &'a Highlighter,
 }
 
 impl ApprovalBar<'_> {
     pub fn height(&self, width: u16, max_height: u16) -> u16 {
-        let rows: usize = self
+        let rows = self.paragraph().line_count(width.max(1));
+        (rows.saturating_add(2)).min(max_height as usize) as u16
+    }
+
+    fn paragraph(&self) -> Paragraph<'static> {
+        let mut lines: Vec<Line> = self
             .calls
             .iter()
             .enumerate()
-            .map(|(index, call)| {
-                Paragraph::new(self.line(index, call))
-                    .wrap(Wrap { trim: true })
-                    .line_count(width.max(1))
-            })
-            .sum();
-        (rows.saturating_add(2)).min(max_height as usize) as u16
+            .map(|(index, call)| self.line(index, call))
+            .collect();
+        let cursor = if self.comment.editing() { "▏" } else { "" };
+        if self.comment.editing() || !self.comment.text().is_empty() {
+            lines.push(Line::from(format!(
+                "comment: {}{cursor}",
+                self.comment.text()
+            )));
+        }
+        Paragraph::new(lines).wrap(Wrap { trim: true })
     }
 
     fn line(&self, index: usize, call: &ToolCall) -> Line<'static> {
@@ -60,18 +70,12 @@ impl Widget for &ApprovalBar<'_> {
         if self.calls.is_empty() {
             return;
         }
-        let lines: Vec<Line> = self
-            .calls
-            .iter()
-            .enumerate()
-            .map(|(index, call)| self.line(index, call))
-            .collect();
-        Paragraph::new(lines)
-            .wrap(Wrap { trim: true })
-            .block(
-                Block::bordered()
-                    .title(" ↑↓ select · y approve · n deny · a approve all · esc deny all "),
-            )
+        self.paragraph()
+            .block(Block::bordered().title(if self.comment.editing() {
+                " enter done · esc clear "
+            } else {
+                " ↑↓ select · y approve · n deny · tab comment · a approve all · esc deny all "
+            }))
             .render(area, buf);
     }
 }

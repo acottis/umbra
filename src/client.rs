@@ -413,7 +413,7 @@ fn content(m: &ChatMessage) -> Value {
 fn tool_output(out: &ToolOutput) -> Value {
     match &out.output {
         Ok(result) if !result.images.is_empty() => {
-            let mut parts = vec![text_part(&result.text)];
+            let mut parts = vec![text_part(&out.text())];
             parts.extend(result.images.iter().map(|url| image_part(url)));
             json!(parts)
         }

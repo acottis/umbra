@@ -1,50 +1,25 @@
+mod comment;
+
 use futures_util::future::join_all;
-use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender, unbounded_channel};
+use tokio::sync::mpsc::UnboundedSender;
 use tokio::task::JoinHandle;
 
-use crate::chat::{Chat, ToolCall};
-use crate::client::{LlmClient, Model, ModelInfo, StreamEvent};
-use tools::{ToolError, ToolFuture, ToolRegistry, ToolResult};
+use crate::chat::{Chat, ToolCall, ToolOutput};
+use crate::client::{LlmClient, Model, StreamEvent};
+use crate::event::AppEvent;
+pub use comment::Comment;
+use tools::{ToolError, ToolRegistry};
 
 pub enum TurnEvent {
     Stream(StreamEvent),
     StreamEnded(Result<(), String>),
-    ToolResults(Vec<(ToolCall, Result<ToolResult, ToolError>)>),
+    ToolResults(Vec<ToolOutput>),
 }
 
 pub struct TaggedEvent {
     pub id: u64,
     pub epoch: u64,
     pub event: TurnEvent,
-}
-
-pub enum AppEvent {
-    Turn(TaggedEvent),
-    ModelInfo { id: u64, info: ModelInfo },
-}
-
-pub struct Events {
-    tx: UnboundedSender<AppEvent>,
-    rx: UnboundedReceiver<AppEvent>,
-}
-
-impl Events {
-    pub fn new() -> Self {
-        let (tx, rx) = unbounded_channel();
-        Self { tx, rx }
-    }
-
-    pub fn sender(&self) -> UnboundedSender<AppEvent> {
-        self.tx.clone()
-    }
-
-    pub async fn recv(&mut self) -> Option<AppEvent> {
-        self.rx.recv().await
-    }
-
-    pub fn try_recv(&mut self) -> Option<AppEvent> {
-        self.rx.try_recv().ok()
-    }
 }
 
 #[derive(Clone)]
@@ -67,19 +42,41 @@ impl TurnHandle {
 struct DecidedToolCall {
     call: ToolCall,
     approved: bool,
+    comment: Option<String>,
 }
 
 impl DecidedToolCall {
-    fn new(call: ToolCall, approved: bool) -> Self {
-        Self { call, approved }
+    fn new(call: ToolCall, approved: bool, comment: Option<String>) -> Self {
+        Self {
+            call,
+            approved,
+            comment,
+        }
     }
 
     fn approved(call: ToolCall) -> Self {
-        Self::new(call, true)
+        Self::new(call, true, None)
     }
 
-    fn declined(call: ToolCall) -> Self {
-        Self::new(call, false)
+    fn run(self, tools: &ToolRegistry) -> impl Future<Output = ToolOutput> + use<> {
+        let Self {
+            call,
+            approved,
+            comment,
+        } = self;
+        let run = approved.then(|| tools.start(&call.name, &call.arguments));
+        async move {
+            let output = match run {
+                Some(run) => run.await,
+                None => Err(ToolError::Declined(call.name.clone())),
+            };
+            ToolOutput {
+                call_id: call.call_id,
+                name: call.name,
+                output,
+                comment,
+            }
+        }
     }
 }
 
@@ -87,6 +84,7 @@ pub struct Turn {
     pending: Vec<ToolCall>,
     decided: Vec<DecidedToolCall>,
     selected: usize,
+    pub comment: Comment,
     collected: Vec<ToolCall>,
     handle: Option<JoinHandle<()>>,
     epoch: u64,
@@ -101,6 +99,7 @@ impl Turn {
             pending: Vec::new(),
             decided: Vec::new(),
             selected: 0,
+            comment: Comment::default(),
             collected: Vec::new(),
             handle: None,
             epoch: 0,
@@ -155,28 +154,25 @@ impl Turn {
             return;
         }
         let call = self.pending.remove(self.selected);
-        self.decided.push(DecidedToolCall::new(call, approved));
+        let comment = self.comment.take();
+        self.decided
+            .push(DecidedToolCall::new(call, approved, comment));
         self.selected = self.selected.min(self.pending.len().saturating_sub(1));
         if self.pending.is_empty() {
             self.run_decided(tools);
         }
     }
 
-    pub fn approve_all(&mut self, tools: &ToolRegistry) {
+    pub fn decide_all(&mut self, approved: bool, tools: &ToolRegistry) {
         if !self.awaiting_approval() {
             return;
         }
-        self.decided
-            .extend(self.pending.drain(..).map(DecidedToolCall::approved));
-        self.run_decided(tools);
-    }
-
-    pub fn deny_all(&mut self, tools: &ToolRegistry) {
-        if !self.awaiting_approval() {
-            return;
-        }
-        self.decided
-            .extend(self.pending.drain(..).map(DecidedToolCall::declined));
+        let mut comment = self.comment.take();
+        self.decided.extend(
+            self.pending
+                .drain(..)
+                .map(|call| DecidedToolCall::new(call, approved, comment.take())),
+        );
         self.run_decided(tools);
     }
 
@@ -202,6 +198,7 @@ impl Turn {
         self.pending.clear();
         self.decided.clear();
         self.selected = 0;
+        self.comment = Comment::default();
         self.collected.clear();
         self.context_used = None;
     }
@@ -244,8 +241,8 @@ impl Turn {
             TurnEvent::ToolResults(results) => {
                 if chat.is_streaming() {
                     chat.end_turn();
-                    for (call, output) in results {
-                        chat.record_tool_output(call, output);
+                    for output in results {
+                        chat.record_tool_output(output);
                     }
                     self.start(chat, llm, model, tools);
                 }
@@ -270,27 +267,14 @@ impl Turn {
     }
 
     fn run_decided(&mut self, tools: &ToolRegistry) {
-        let runs: Vec<(ToolCall, _)> = std::mem::take(&mut self.decided)
-            .into_iter()
-            .map(|DecidedToolCall { call, approved }| {
-                let run: ToolFuture = if approved {
-                    tools.start(&call.name, &call.arguments)
-                } else {
-                    Box::pin(std::future::ready(Err(ToolError::Declined(
-                        call.name.clone(),
-                    ))))
-                };
-                (call, run)
-            })
+        let runs: Vec<_> = self
+            .decided
+            .drain(..)
+            .map(|decided| decided.run(tools))
             .collect();
         let handle = self.handle();
         self.handle = Some(tokio::spawn(async move {
-            let results = join_all(
-                runs.into_iter()
-                    .map(|(call, run)| async move { (call, run.await) }),
-            )
-            .await;
-            handle.send(TurnEvent::ToolResults(results));
+            handle.send(TurnEvent::ToolResults(join_all(runs).await));
         }));
     }
 }

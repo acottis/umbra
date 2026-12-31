@@ -1,7 +1,12 @@
+mod mode;
+pub mod session;
+
 use std::borrow::Cow;
 
 use serde::{Deserialize, Serialize};
-use tools::{ToolError, ToolRegistry, ToolResult, ToolSpec};
+use tools::{ToolError, ToolResult};
+
+use mode::Tools;
 
 #[derive(Clone, Copy, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -25,13 +30,27 @@ pub struct ToolOutput {
     pub call_id: String,
     pub name: String,
     pub output: Result<ToolResult, ToolError>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub comment: Option<String>,
 }
 
 impl ToolOutput {
     pub fn text(&self) -> Cow<'_, str> {
-        match &self.output {
-            Ok(result) => Cow::Borrowed(&result.text),
-            Err(e) => Cow::Owned(format!("error: {e}")),
+        let text = match &self.output {
+            Ok(result) => Cow::Borrowed(result.text.as_str()),
+            Err(e) => Cow::Owned(format!(
+                "error: {}",
+                match e {
+                    ToolError::InvalidArguments(e) => format!("invalid arguments: {e}"),
+                    ToolError::UnknownTool(name) => format!("unknown tool '{name}'"),
+                    ToolError::Declined(name) => format!("user declined the tool call '{name}'"),
+                    ToolError::Failed(e) => e.clone(),
+                }
+            )),
+        };
+        match &self.comment {
+            Some(comment) => Cow::Owned(format!("{text}. user comment: {comment}")),
+            None => text,
         }
     }
 }
@@ -64,42 +83,6 @@ pub enum Message {
     ToolOutput(ToolOutput),
     Notice(String),
     Error(String),
-}
-
-pub struct Tools {
-    enabled: bool,
-}
-
-impl Default for Tools {
-    fn default() -> Self {
-        Self { enabled: false }
-    }
-}
-
-impl Tools {
-    pub fn toggle(&mut self) {
-        self.enabled = !self.enabled;
-    }
-
-    pub fn label(&self) -> &'static str {
-        if self.enabled { "agent" } else { "ask" }
-    }
-
-    pub fn specs<'a>(&self, registry: &'a ToolRegistry) -> &'a [ToolSpec] {
-        if self.enabled { registry.specs() } else { &[] }
-    }
-
-    pub fn instruction(&self) -> String {
-        let tools = if self.enabled {
-            "Tools are available.\nOnly use the `shell_command` tool if other tools cannot complete the task."
-        } else {
-            "Tools have been disabled, check the active tool list before trying to call any."
-        };
-        match std::env::current_dir() {
-            Ok(dir) => format!("{tools}\nCurrent working directory: {}", dir.display()),
-            Err(_) => tools.to_string(),
-        }
-    }
 }
 
 #[derive(Default)]
@@ -183,12 +166,8 @@ impl Chat {
         self.messages.push(Message::ToolCall(call));
     }
 
-    pub fn record_tool_output(&mut self, call: ToolCall, output: Result<ToolResult, ToolError>) {
-        self.push(Message::ToolOutput(ToolOutput {
-            call_id: call.call_id,
-            name: call.name,
-            output,
-        }));
+    pub fn record_tool_output(&mut self, output: ToolOutput) {
+        self.push(Message::ToolOutput(output));
     }
 
     pub fn append_delta(&mut self, text: &str) {

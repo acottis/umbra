@@ -55,6 +55,7 @@ pub fn draw(
     let approval = ApprovalBar {
         calls: tab.turn.approval_pending(),
         selected: tab.turn.approval_selected(),
+        comment: &tab.turn.comment,
         highlighter,
     };
     let input_height = if awaiting {

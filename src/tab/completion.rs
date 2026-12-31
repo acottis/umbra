@@ -1,5 +1,5 @@
-use crate::command::{ArgSource, SPECS, find_spec};
-use crate::input::InputEditor;
+use super::command::{ArgSource, SPECS, find_spec};
+use super::input::InputEditor;
 
 pub struct Completion {
     word_start: usize,
