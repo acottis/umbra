@@ -52,12 +52,8 @@ pub fn draw(
     };
     let inner = frame.area();
     let terminal_height = inner.height.max(3);
-    let awaiting = tab.turn.awaiting_approval();
-    let approval = ApprovalBar {
-        approval: &tab.turn.approval,
-        highlighter,
-    };
-    let input_height = if awaiting {
+    let approval = ApprovalBar::new(&tab.turn.approval, highlighter);
+    let input_height = if let Some(approval) = &approval {
         approval.height(inner.width.saturating_sub(2), terminal_height)
     } else {
         input.height(inner.width.saturating_sub(2) as usize, terminal_height)
@@ -70,9 +66,9 @@ pub fn draw(
     .areas(inner);
     frame.render_widget(tabs, tab_area);
     frame.render_stateful_widget(&conversation, conv_area, &mut tab.view);
-    if awaiting {
+    if let Some(approval) = approval {
         tab.input_state.cursor = None;
-        frame.render_widget(&approval, input_area);
+        frame.render_widget(approval, input_area);
     } else {
         if let Some(completion) = tab.completer.current() {
             let popup = Popup {

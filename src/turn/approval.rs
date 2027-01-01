@@ -28,14 +28,14 @@ impl Approval {
             .map(|(job, pending)| (&job.call, &pending.detail))
     }
 
-    pub fn detail(&self) -> Option<&Detail> {
+    fn detail_at(&self, selected: usize) -> Option<&Detail> {
         self.pending
-            .get(self.selected)
+            .get(selected)
             .map(|(_, pending)| &pending.detail)
     }
 
     pub fn is_ask(&self) -> bool {
-        matches!(self.detail(), Some(Detail::Ask { .. }))
+        matches!(self.detail_at(self.selected), Some(Detail::Ask { .. }))
     }
 
     pub fn on_key(&mut self, key: KeyEvent) -> Option<String> {
@@ -50,7 +50,7 @@ impl Approval {
     }
 
     fn answer(&self, key: KeyCode) -> Option<String> {
-        match (self.detail()?, key) {
+        match (self.detail_at(self.selected)?, key) {
             (Detail::Ask { options, .. }, KeyCode::Enter) => options.get(self.option).cloned(),
             (Detail::Ask { options, .. }, KeyCode::Char(c @ '1'..='9')) => {
                 options.get(c as usize - '1' as usize).cloned()
@@ -70,11 +70,7 @@ impl Approval {
     }
 
     fn options_at(&self, selected: usize) -> usize {
-        match self
-            .pending
-            .get(selected)
-            .map(|(_, pending)| &pending.detail)
-        {
+        match self.detail_at(selected) {
             Some(Detail::Ask { options, .. }) => options.len(),
             _ => 0,
         }
@@ -91,19 +87,8 @@ impl Approval {
         confirm.is_some()
     }
 
-    pub fn selected(&self) -> usize {
-        self.selected
-    }
-
-    pub fn option(&self) -> usize {
-        self.option
-    }
-
-    fn options(&self) -> usize {
-        match self.detail() {
-            Some(Detail::Ask { options, .. }) => options.len(),
-            _ => 0,
-        }
+    pub fn selection(&self) -> (usize, usize) {
+        (self.selected, self.option)
     }
 
     pub fn select_up(&mut self) {
@@ -116,7 +101,7 @@ impl Approval {
     }
 
     pub fn select_down(&mut self) {
-        if self.option + 1 < self.options() {
+        if self.option + 1 < self.options_at(self.selected) {
             self.option += 1;
         } else if self.selected + 1 < self.pending.len() {
             self.select(self.selected + 1, 0);

@@ -20,28 +20,48 @@ fn bold_if(on: bool) -> Style {
     }
 }
 
-pub struct ApprovalBar<'a> {
-    pub approval: &'a Approval,
-    pub highlighter: &'a Highlighter,
+pub struct ApprovalBar {
+    paragraph: Paragraph<'static>,
+    title: &'static str,
 }
 
-impl ApprovalBar<'_> {
+impl ApprovalBar {
+    pub fn new(approval: &Approval, highlighter: &Highlighter) -> Option<Self> {
+        if !approval.is_waiting() {
+            return None;
+        }
+        let title = if approval.editor.editing() && approval.is_ask() {
+            " enter send choice + comment · esc clear "
+        } else if approval.editor.editing() {
+            " enter done · esc clear "
+        } else if approval.is_ask() {
+            " ↑↓ select · enter answer · 1-9 pick · tab comment · n decline · esc decline all "
+        } else {
+            " ↑↓ select · y approve · n deny · tab comment · a approve all · esc deny all "
+        };
+        Some(Self {
+            paragraph: Self::paragraph(approval, highlighter),
+            title,
+        })
+    }
+
     pub fn height(&self, width: u16, max_height: u16) -> u16 {
-        let rows = self.paragraph().line_count(width.max(1));
+        let rows = self.paragraph.line_count(width.max(1));
         (rows.saturating_add(2)).min(max_height as usize) as u16
     }
 
-    fn paragraph(&self) -> Paragraph<'static> {
+    fn paragraph(approval: &Approval, highlighter: &Highlighter) -> Paragraph<'static> {
+        let (selected, option) = approval.selection();
         let mut lines = Vec::new();
-        for (index, (call, detail)) in self.approval.pending().enumerate() {
+        for (index, (call, detail)) in approval.pending().enumerate() {
             match detail {
                 Detail::Ask { question, options } => {
-                    lines.extend(self.question(index, question, options))
+                    lines.extend(Self::question(index == selected, option, question, options))
                 }
-                _ => lines.extend(self.lines(index, call)),
+                _ => lines.extend(Self::lines(highlighter, index == selected, call, detail)),
             }
         }
-        let editor = &self.approval.editor;
+        let editor = &approval.editor;
         if editor.editing() || !editor.text().is_empty() {
             let cursor = if editor.editing() { "▏" } else { "" };
             lines.push(Line::from(format!("comment: {}{cursor}", editor.text())));
@@ -49,12 +69,16 @@ impl ApprovalBar<'_> {
         Paragraph::new(lines).wrap(Wrap { trim: true })
     }
 
-    fn question(&self, index: usize, question: &str, options: &[String]) -> Vec<Line<'static>> {
-        let selected = index == self.approval.selected();
+    fn question(
+        selected: bool,
+        selected_option: usize,
+        question: &str,
+        options: &[String],
+    ) -> Vec<Line<'static>> {
         let marker = Style::default().fg(Color::Magenta).bold();
         let mut lines = vec![Line::styled(question.to_string(), bold_if(selected))];
         for (number, option) in options.iter().enumerate() {
-            let current = selected && number == self.approval.option();
+            let current = selected && number == selected_option;
             lines.push(Line::from(vec![
                 Span::styled(if current { "> " } else { "  " }, marker),
                 Span::styled(format!("{}. ", number + 1), marker),
@@ -64,8 +88,12 @@ impl ApprovalBar<'_> {
         lines
     }
 
-    fn lines(&self, index: usize, call: &ToolCall) -> Vec<Line<'static>> {
-        let selected = index == self.approval.selected();
+    fn lines(
+        highlighter: &Highlighter,
+        selected: bool,
+        call: &ToolCall,
+        detail: &Detail,
+    ) -> Vec<Line<'static>> {
         let marker = Span::styled(
             if selected { "> " } else { "  " },
             Style::default().fg(Color::Magenta).bold(),
@@ -85,10 +113,10 @@ impl ApprovalBar<'_> {
             }
             None => (vec![marker, name], &call.arguments),
         };
-        if call.diff.is_none() {
+        if !matches!(detail, Detail::Diff(_)) {
             let arguments = &all_arguments[..all_arguments.floor_char_boundary(ARGUMENTS_LIMIT)];
             spans.extend(
-                self.highlighter
+                highlighter
                     .json_spans(arguments)
                     .into_iter()
                     .map(|span| if selected { span.bold() } else { span }),
@@ -102,22 +130,10 @@ impl ApprovalBar<'_> {
     }
 }
 
-impl Widget for &ApprovalBar<'_> {
+impl Widget for ApprovalBar {
     fn render(self, area: Rect, buf: &mut Buffer) {
-        if !self.approval.is_waiting() {
-            return;
-        }
-        let title = if self.approval.editor.editing() && self.approval.is_ask() {
-            " enter send choice + comment · esc clear "
-        } else if self.approval.editor.editing() {
-            " enter done · esc clear "
-        } else if self.approval.is_ask() {
-            " ↑↓ select · enter answer · 1-9 pick · tab comment · n decline · esc decline all "
-        } else {
-            " ↑↓ select · y approve · n deny · tab comment · a approve all · esc deny all "
-        };
-        self.paragraph()
-            .block(Block::bordered().title(title))
+        self.paragraph
+            .block(Block::bordered().title(self.title))
             .render(area, buf);
     }
 }

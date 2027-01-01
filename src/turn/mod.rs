@@ -164,13 +164,12 @@ impl Turn {
                 self.reset();
                 chat.set_error(&message);
             }
-            TurnEvent::Step(mut job, step) => {
+            TurnEvent::Step(job, step) => {
                 self.running -= 1;
                 match step {
                     Ok(Step::Pending(pending)) => {
                         if let Detail::Diff(diff) = &pending.detail {
                             chat.record_diff(&job.call.call_id, diff.clone());
-                            job.call.diff = Some(diff.clone());
                         }
                         self.approval.push(job, pending);
                     }
@@ -189,8 +188,13 @@ impl Turn {
         }
         for call in std::mem::take(&mut self.collected) {
             let future = self.tools.run(&call.name, &call.arguments);
-            let comment = None;
-            self.run(Job { call, comment }, future);
+            self.run(
+                Job {
+                    call,
+                    comment: None,
+                },
+                future,
+            );
         }
     }
 
