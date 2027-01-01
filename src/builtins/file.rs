@@ -4,7 +4,6 @@ use std::path::Path;
 use serde::Deserialize;
 use similar::TextDiff;
 use tokio::io::{AsyncBufReadExt, BufReader};
-use tokio::sync::{Mutex, MutexGuard};
 use tools::{Confirm, Prepared, Tool, ToolSchema};
 
 use super::Detail;
@@ -21,8 +20,6 @@ fn diff(path: &str, old: &str, new: &str) -> Detail {
     }
 }
 
-static WRITES: Mutex<()> = Mutex::const_new(());
-
 async fn snapshot(path: &str) -> Result<Option<Vec<u8>>, String> {
     match tokio::fs::read(path).await {
         Ok(bytes) => Ok(Some(bytes)),
@@ -31,28 +28,13 @@ async fn snapshot(path: &str) -> Result<Option<Vec<u8>>, String> {
     }
 }
 
-async fn snapshot_required(path: &str, verb: &str) -> Result<Vec<u8>, String> {
-    snapshot(path)
-        .await?
-        .ok_or_else(|| format!("could not {verb} '{path}': file does not exist"))
-}
-
-fn text<'a>(bytes: &'a [u8], path: &str, verb: &str) -> Result<&'a str, String> {
-    std::str::from_utf8(bytes).map_err(|e| format!("could not {verb} '{path}': {e}"))
-}
-
-async fn guard(
-    path: &str,
-    expected: Option<&[u8]>,
-    verb: &str,
-) -> Result<MutexGuard<'static, ()>, String> {
-    let writing = WRITES.lock().await;
+async fn guard(path: &str, expected: Option<&[u8]>, verb: &str) -> Result<(), String> {
     if snapshot(path).await?.as_deref() != expected {
         return Err(format!(
             "could not {verb} '{path}': file changed after preview; request approval again"
         ));
     }
-    Ok(writing)
+    Ok(())
 }
 
 async fn write(path: &str, text: &str) -> Result<(), String> {
@@ -146,14 +128,15 @@ impl Prepared for WriteFile {
     async fn prepare(&self, _ctx: &()) -> Result<(Detail, Self::Prepared), String> {
         let expected = snapshot(&self.path).await?;
         let old = match &expected {
-            Some(bytes) => text(bytes, &self.path, "preview")?,
+            Some(bytes) => std::str::from_utf8(bytes)
+                .map_err(|e| format!("could not preview '{}': {e}", self.path))?,
             None => "",
         };
         Ok((diff(&self.path, old, &self.content), expected))
     }
 
     async fn run(self, expected: Self::Prepared, _ctx: &()) -> Result<String, String> {
-        let _writing = guard(&self.path, expected.as_deref(), "write").await?;
+        guard(&self.path, expected.as_deref(), "write").await?;
         write(&self.path, &self.content).await?;
         Ok(format!(
             "wrote {} bytes to '{}'",
@@ -189,7 +172,6 @@ impl Confirm for DeleteFile {
     type Detail = Detail;
 
     async fn run(self, _ctx: &()) -> Result<String, String> {
-        let _writing = WRITES.lock().await;
         tokio::fs::remove_file(&self.path)
             .await
             .map_err(|e| format!("could not delete '{}': {e}", self.path))?;
@@ -204,15 +186,19 @@ impl Prepared for EditFile {
     type Prepared = Vec<u8>;
 
     async fn prepare(&self, _ctx: &()) -> Result<(Detail, Self::Prepared), String> {
-        let expected = snapshot_required(&self.path, "edit").await?;
-        let old = text(&expected, &self.path, "edit")?;
+        let expected = snapshot(&self.path)
+            .await?
+            .ok_or_else(|| format!("could not edit '{}': file does not exist", self.path))?;
+        let old = std::str::from_utf8(&expected)
+            .map_err(|e| format!("could not edit '{}': {e}", self.path))?;
         let new = self.edited(old)?;
         Ok((diff(&self.path, old, &new), expected))
     }
 
     async fn run(self, expected: Self::Prepared, _ctx: &()) -> Result<String, String> {
-        let _writing = guard(&self.path, Some(&expected), "edit").await?;
-        let old = text(&expected, &self.path, "edit")?;
+        guard(&self.path, Some(&expected), "edit").await?;
+        let old = std::str::from_utf8(&expected)
+            .map_err(|e| format!("could not edit '{}': {e}", self.path))?;
         let new = self.edited(old)?;
         write(&self.path, &new).await?;
         Ok(format!("edited '{}'", self.path))
@@ -220,19 +206,19 @@ impl Prepared for EditFile {
 }
 
 impl EditFile {
-    fn edited(&self, text: &str) -> Result<String, String> {
+    fn edited(&self, old: &str) -> Result<String, String> {
         if self.old_string.is_empty() {
             return Err(format!(
                 "could not edit '{}': old_string is empty",
                 self.path
             ));
         }
-        match text.matches(&self.old_string).count() {
+        match old.matches(&self.old_string).count() {
             0 => Err(format!(
                 "could not edit '{}': old_string not found",
                 self.path
             )),
-            1 => Ok(text.replacen(&self.old_string, &self.new_string, 1)),
+            1 => Ok(old.replacen(&self.old_string, &self.new_string, 1)),
             n => Err(format!(
                 "could not edit '{}': old_string matches {n} times; include more surrounding text so it matches once",
                 self.path

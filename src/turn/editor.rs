@@ -35,6 +35,13 @@ impl Editor {
         true
     }
 
+    pub fn paste(&mut self, text: &str) -> bool {
+        if self.editing {
+            self.text.push_str(text);
+        }
+        self.editing
+    }
+
     pub fn take(&mut self) -> Option<String> {
         let text = std::mem::take(self).text;
         Some(text).filter(|text| !text.is_empty())

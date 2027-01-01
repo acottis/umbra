@@ -39,13 +39,9 @@ impl Approval {
     }
 
     pub fn on_key(&mut self, key: KeyEvent) -> Option<String> {
-        if self.editor.editing() {
-            if key.code == KeyCode::Enter && self.is_ask() {
-                self.editor.on_key(key);
-                return self.answer(key.code);
-            }
+        if self.editor.editing() && key.code == KeyCode::Enter && self.is_ask() {
             self.editor.on_key(key);
-            return None;
+            return self.answer(key.code);
         }
         if self.editor.on_key(key) {
             return None;
@@ -65,16 +61,32 @@ impl Approval {
         }
     }
 
+    fn select(&mut self, selected: usize, option: usize) {
+        if selected != self.selected {
+            self.selected = selected;
+            self.editor = Editor::default();
+        }
+        self.option = option;
+    }
+
+    fn options_at(&self, selected: usize) -> usize {
+        match self
+            .pending
+            .get(selected)
+            .map(|(_, pending)| &pending.detail)
+        {
+            Some(Detail::Ask { options, .. }) => options.len(),
+            _ => 0,
+        }
+    }
+
     pub fn select_confirm(&mut self) -> bool {
         let confirm = self
             .pending
             .iter()
             .position(|(_, pending)| !matches!(pending.detail, Detail::Ask { .. }));
-        if let Some(index) = confirm
-            && index != self.selected
-        {
-            self.selected = index;
-            self.editor = Editor::default();
+        if let Some(index) = confirm {
+            self.select(index, self.option);
         }
         confirm.is_some()
     }
@@ -98,9 +110,8 @@ impl Approval {
         if self.option > 0 {
             self.option -= 1;
         } else if self.selected > 0 {
-            self.selected -= 1;
-            self.option = self.options().saturating_sub(1);
-            self.editor = Editor::default();
+            let selected = self.selected - 1;
+            self.select(selected, self.options_at(selected).saturating_sub(1));
         }
     }
 
@@ -108,9 +119,7 @@ impl Approval {
         if self.option + 1 < self.options() {
             self.option += 1;
         } else if self.selected + 1 < self.pending.len() {
-            self.selected += 1;
-            self.option = 0;
-            self.editor = Editor::default();
+            self.select(self.selected + 1, 0);
         }
     }
 

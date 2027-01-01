@@ -297,7 +297,9 @@ impl App {
             }
             Some(Ok(Event::Paste(text))) => {
                 let tab = self.active_tab();
-                if !tab.turn.awaiting_approval() {
+                if tab.turn.awaiting_approval() {
+                    tab.turn.approval.editor.paste(&text);
+                } else {
                     tab.input.insert_str(&text);
                 }
                 true

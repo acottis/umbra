@@ -143,7 +143,7 @@ impl Fetch {
     }
 }
 
-pub fn http_client() -> Client {
+fn http_client() -> Client {
     Client::builder()
         .timeout(Duration::from_secs(30))
         .user_agent("umbra/0.1.0")
