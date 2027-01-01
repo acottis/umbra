@@ -105,12 +105,13 @@ impl Tab {
         let alt = key.modifiers.contains(KeyModifiers::ALT);
         let shift = key.modifiers.contains(KeyModifiers::SHIFT);
         if self.turn.awaiting_approval() {
-            if self.turn.approval.comment.on_key(key) {
+            let editing = self.turn.approval.editor.editing();
+            let (chat, model) = (&mut self.chat, &self.model);
+            if let Some(answer) = self.turn.approval.on_key(key) {
+                self.turn.resolve(Some(answer), chat, llm, model);
                 return None;
             }
-            let (chat, model) = (&mut self.chat, &self.model);
-            if let Some(answer) = self.turn.approval.answer(key.code) {
-                self.turn.resolve(Some(answer), chat, llm, model);
+            if editing {
                 return None;
             }
             match key.code {

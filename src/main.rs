@@ -17,7 +17,6 @@ use builtins::Powershell as Shell;
 use builtins::ShellCommand as Shell;
 use builtins::{
     AskUser, CurrentDateTime, DeleteFile, EditFile, Fetch, OpenFile, Registry, WriteFile,
-    http_client,
 };
 use chat::session;
 use client::{EffortError, LlmClient, Model};
@@ -85,10 +84,10 @@ impl App {
         let tools = Arc::new(
             Registry::new()
                 .add::<OpenFile>()
-                .confirm::<EditFile>()
-                .confirm::<WriteFile>()
+                .prepared::<EditFile>()
+                .prepared::<WriteFile>()
                 .confirm::<DeleteFile>()
-                .confirm_with_ctx::<Fetch>(http_client())
+                .confirm::<Fetch>()
                 .add::<CurrentDateTime>()
                 .add::<AskUser>()
                 .confirm::<Shell>(),
@@ -298,7 +297,7 @@ impl App {
             }
             Some(Ok(Event::Paste(text))) => {
                 let tab = self.active_tab();
-                if !tab.turn.approval.comment.paste(&text) {
+                if !tab.turn.awaiting_approval() {
                     tab.input.insert_str(&text);
                 }
                 true

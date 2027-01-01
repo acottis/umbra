@@ -1,5 +1,5 @@
 mod approval;
-mod comment;
+mod editor;
 
 use std::sync::Arc;
 
@@ -12,7 +12,7 @@ use crate::client::{LlmClient, Model, StreamEvent};
 use crate::event::AppEvent;
 pub use approval::Approval;
 use approval::Job;
-pub use comment::Comment;
+pub use editor::Editor;
 
 pub enum TurnEvent {
     Stream(StreamEvent),

@@ -66,6 +66,11 @@ impl Confirm for Fetch {
     type Output = Fetched;
     type Detail = Detail;
 
+    #[inline(always)]
+    fn ctx() -> Client {
+        http_client()
+    }
+
     async fn run(self, http: &Client) -> Result<Fetched, String> {
         let response = self.request(http).await?;
         match content(&response) {

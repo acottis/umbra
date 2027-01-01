@@ -43,12 +43,19 @@ pub fn reason(arguments: &str) -> Option<Reason> {
 }
 
 /// A tool's behaviour. The struct is deserialized from the model's JSON
-/// arguments, then runs with the `Ctx` supplied at registration time.
+/// arguments, then runs with the `Ctx` built by [`Tool::ctx`].
 /// `Output` is the tool's own result type; the registry turns it into a
 /// [`Step`].
 pub trait Tool: ToolSchema + DeserializeOwned + Send + 'static {
     type Ctx: Send + Sync + 'static;
     type Output;
+    #[inline(always)]
+    fn ctx() -> Self::Ctx
+    where
+        Self::Ctx: Default,
+    {
+        Self::Ctx::default()
+    }
     fn run(self, ctx: &Self::Ctx) -> impl Future<Output = Result<Self::Output, String>> + Send;
 }
 
@@ -119,6 +126,13 @@ pub trait Confirm: ToolSchema + DeserializeOwned + Send + Sync + 'static {
     type Ctx: Send + Sync + 'static;
     type Output;
     type Detail: Default + Send;
+    #[inline(always)]
+    fn ctx() -> Self::Ctx
+    where
+        Self::Ctx: Default,
+    {
+        Self::Ctx::default()
+    }
     fn preview(
         &self,
         _ctx: &Self::Ctx,
@@ -126,6 +140,31 @@ pub trait Confirm: ToolSchema + DeserializeOwned + Send + Sync + 'static {
         async { Ok(Self::Detail::default()) }
     }
     fn run(self, ctx: &Self::Ctx) -> impl Future<Output = Result<Self::Output, String>> + Send;
+}
+
+/// A tool whose `run` must act on the state `prepare` computed, so the user
+/// approves exactly what happens.
+pub trait Prepared: ToolSchema + DeserializeOwned + Send + Sync + 'static {
+    type Ctx: Send + Sync + 'static;
+    type Output;
+    type Detail: Default + Send;
+    type Prepared: Send;
+    #[inline(always)]
+    fn ctx() -> Self::Ctx
+    where
+        Self::Ctx: Default,
+    {
+        Self::Ctx::default()
+    }
+    fn prepare(
+        &self,
+        ctx: &Self::Ctx,
+    ) -> impl Future<Output = Result<(Self::Detail, Self::Prepared), String>> + Send;
+    fn run(
+        self,
+        prepared: Self::Prepared,
+        ctx: &Self::Ctx,
+    ) -> impl Future<Output = Result<Self::Output, String>> + Send;
 }
 
 fn parse<T: DeserializeOwned>(arguments: &str) -> Result<T, String> {
@@ -181,6 +220,31 @@ impl<Detail: Send + 'static> ToolSpec<Detail> {
             }),
         }
     }
+
+    fn from_prepared_tool<T: Prepared<Detail = Detail>>(ctx: Arc<T::Ctx>) -> Self
+    where
+        T::Output: Into<Output>,
+    {
+        Self {
+            name: T::NAME,
+            description: T::DESCRIPTION,
+            parameters: T::parameters(),
+            run: Box::new(move |arguments| {
+                let input = parse::<T>(arguments);
+                let ctx = Arc::clone(&ctx);
+                Box::pin(async move {
+                    let input = input?;
+                    let (detail, prepared) = input.prepare(&ctx).await?;
+                    Ok(Step::Pending(Pending {
+                        detail,
+                        resume: Box::new(move |_| -> ToolFuture<Detail> {
+                            Box::pin(async move { input.run(prepared, &ctx).await.map(Step::from) })
+                        }),
+                    }))
+                })
+            }),
+        }
+    }
 }
 
 pub struct Registry<Detail> {
@@ -198,34 +262,32 @@ impl<Detail: Send + 'static> Registry<Detail> {
         Self::default()
     }
 
-    pub fn add<T: Tool<Ctx = ()>>(self) -> Self
+    pub fn add<T: Tool>(mut self) -> Self
     where
+        T::Ctx: Default,
         T::Output: Into<Step<Detail>>,
     {
-        self.add_with_ctx::<T>(())
-    }
-
-    pub fn add_with_ctx<T: Tool>(mut self, ctx: T::Ctx) -> Self
-    where
-        T::Output: Into<Step<Detail>>,
-    {
-        self.tools.push(ToolSpec::from_tool::<T>(Arc::new(ctx)));
+        self.tools.push(ToolSpec::from_tool::<T>(Arc::new(T::ctx())));
         self
     }
 
-    pub fn confirm<T: Confirm<Detail = Detail, Ctx = ()>>(self) -> Self
+    pub fn confirm<T: Confirm<Detail = Detail>>(mut self) -> Self
     where
-        T::Output: Into<Output>,
-    {
-        self.confirm_with_ctx::<T>(())
-    }
-
-    pub fn confirm_with_ctx<T: Confirm<Detail = Detail>>(mut self, ctx: T::Ctx) -> Self
-    where
+        T::Ctx: Default,
         T::Output: Into<Output>,
     {
         self.tools
-            .push(ToolSpec::from_confirmed_tool::<T>(Arc::new(ctx)));
+            .push(ToolSpec::from_confirmed_tool::<T>(Arc::new(T::ctx())));
+        self
+    }
+
+    pub fn prepared<T: Prepared<Detail = Detail>>(mut self) -> Self
+    where
+        T::Ctx: Default,
+        T::Output: Into<Output>,
+    {
+        self.tools
+            .push(ToolSpec::from_prepared_tool::<T>(Arc::new(T::ctx())));
         self
     }
 

@@ -13,7 +13,7 @@ use tools::Output;
 
 pub use ask::AskUser;
 pub use datetime::CurrentDateTime;
-pub use fetch::{Fetch, http_client};
+pub use fetch::Fetch;
 pub use file::{DeleteFile, EditFile, OpenFile, WriteFile};
 #[cfg(windows)]
 pub use powershell::Powershell;

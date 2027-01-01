@@ -41,10 +41,10 @@ impl ApprovalBar<'_> {
                 _ => lines.extend(self.lines(index, call)),
             }
         }
-        let comment = &self.approval.comment;
-        let cursor = if comment.editing() { "▏" } else { "" };
-        if comment.editing() || !comment.text().is_empty() {
-            lines.push(Line::from(format!("comment: {}{cursor}", comment.text())));
+        let editor = &self.approval.editor;
+        if editor.editing() || !editor.text().is_empty() {
+            let cursor = if editor.editing() { "▏" } else { "" };
+            lines.push(Line::from(format!("comment: {}{cursor}", editor.text())));
         }
         Paragraph::new(lines).wrap(Wrap { trim: true })
     }
@@ -107,9 +107,11 @@ impl Widget for &ApprovalBar<'_> {
         if !self.approval.is_waiting() {
             return;
         }
-        let title = if self.approval.comment.editing() {
+        let title = if self.approval.editor.editing() && self.approval.is_ask() {
+            " enter send choice + comment · esc clear "
+        } else if self.approval.editor.editing() {
             " enter done · esc clear "
-        } else if matches!(self.approval.detail(), Some(Detail::Ask { .. })) {
+        } else if self.approval.is_ask() {
             " ↑↓ select · enter answer · 1-9 pick · tab comment · n decline · esc decline all "
         } else {
             " ↑↓ select · y approve · n deny · tab comment · a approve all · esc deny all "

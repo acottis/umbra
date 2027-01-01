@@ -1,12 +1,12 @@
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 
 #[derive(Default)]
-pub struct Comment {
+pub struct Editor {
     text: String,
     editing: bool,
 }
 
-impl Comment {
+impl Editor {
     pub fn text(&self) -> &str {
         &self.text
     }
@@ -33,13 +33,6 @@ impl Comment {
             _ => {}
         }
         true
-    }
-
-    pub fn paste(&mut self, text: &str) -> bool {
-        if self.editing {
-            self.text.push_str(text);
-        }
-        self.editing
     }
 
     pub fn take(&mut self) -> Option<String> {
