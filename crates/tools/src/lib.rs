@@ -43,7 +43,7 @@ pub fn reason(arguments: &str) -> Option<Reason> {
 }
 
 /// A tool's behaviour. The struct is deserialized from the model's JSON
-/// arguments, then `run` with the `Ctx` supplied at registration time.
+/// arguments, then runs with the `Ctx` supplied at registration time.
 /// `Output` is the tool's own result type; the registry turns it into a
 /// [`Step`].
 pub trait Tool: ToolSchema + DeserializeOwned + Send + 'static {
@@ -75,19 +75,20 @@ impl From<String> for Output {
 
 impl Output {
     pub fn text(&self) -> Cow<'_, str> {
-        match self.parts.as_slice() {
-            [Part::Text(text)] => Cow::Borrowed(text),
-            parts => Cow::Owned(
-                parts
-                    .iter()
-                    .filter_map(|part| match part {
-                        Part::Text(text) => Some(text.as_str()),
-                        Part::Image(_) => None,
-                    })
-                    .collect::<Vec<_>>()
-                    .join("\n"),
-            ),
+        if let [Part::Text(text)] = self.parts.as_slice() {
+            return Cow::Borrowed(text);
         }
+
+        let text = self
+            .parts
+            .iter()
+            .filter_map(|part| match part {
+                Part::Text(text) => Some(text.as_str()),
+                Part::Image(_) => None,
+            })
+            .collect::<Vec<_>>()
+            .join("\n");
+        Cow::Owned(text)
     }
 }
 
@@ -140,7 +141,7 @@ pub struct ToolSpec<Detail> {
 }
 
 impl<Detail: Send + 'static> ToolSpec<Detail> {
-    fn of<T: Tool>(ctx: Arc<T::Ctx>) -> Self
+    fn from_tool<T: Tool>(ctx: Arc<T::Ctx>) -> Self
     where
         T::Output: Into<Step<Detail>>,
     {
@@ -156,7 +157,7 @@ impl<Detail: Send + 'static> ToolSpec<Detail> {
         }
     }
 
-    fn confirmed<T: Confirm<Detail = Detail>>(ctx: Arc<T::Ctx>) -> Self
+    fn from_confirmed_tool<T: Confirm<Detail = Detail>>(ctx: Arc<T::Ctx>) -> Self
     where
         T::Output: Into<Output>,
     {
@@ -208,7 +209,7 @@ impl<Detail: Send + 'static> Registry<Detail> {
     where
         T::Output: Into<Step<Detail>>,
     {
-        self.tools.push(ToolSpec::of::<T>(Arc::new(ctx)));
+        self.tools.push(ToolSpec::from_tool::<T>(Arc::new(ctx)));
         self
     }
 
@@ -223,7 +224,8 @@ impl<Detail: Send + 'static> Registry<Detail> {
     where
         T::Output: Into<Output>,
     {
-        self.tools.push(ToolSpec::confirmed::<T>(Arc::new(ctx)));
+        self.tools
+            .push(ToolSpec::from_confirmed_tool::<T>(Arc::new(ctx)));
         self
     }
 
