@@ -1,28 +1,62 @@
-use crate::builtins::{Registry, Spec};
+#[derive(Clone, Copy, Default, PartialEq)]
+enum Mode {
+    Agent,
+    #[default]
+    Ask,
+    Plan,
+}
 
 #[derive(Default)]
 pub struct Tools {
-    enabled: bool,
+    mode: Mode,
+    previous: Mode,
 }
 
 impl Tools {
     pub fn toggle(&mut self) {
-        self.enabled = !self.enabled;
+        self.mode = match self.mode {
+            Mode::Agent => Mode::Ask,
+            Mode::Ask => Mode::Agent,
+            Mode::Plan => self.previous,
+        };
+    }
+
+    pub fn toggle_plan(&mut self) {
+        if self.mode == Mode::Plan {
+            self.mode = self.previous;
+        } else {
+            self.previous = self.mode;
+            self.mode = Mode::Plan;
+        }
     }
 
     pub fn label(&self) -> &'static str {
-        if self.enabled { "agent" } else { "ask" }
+        match self.mode {
+            Mode::Agent => "agent",
+            Mode::Ask => "ask",
+            Mode::Plan => "plan",
+        }
     }
 
-    pub fn specs<'a>(&self, registry: &'a Registry) -> &'a [Spec] {
-        if self.enabled { registry.specs() } else { &[] }
+    pub fn allowed(&self, name: &str) -> bool {
+        match self.mode {
+            Mode::Agent => true,
+            Mode::Ask => false,
+            Mode::Plan => matches!(name, "ask_user" | "read_file" | "current_datetime"),
+        }
     }
 
     pub fn instruction(&self) -> String {
-        let tools = if self.enabled {
-            "Tools are available.\nOnly use the `shell_command` tool if other tools cannot complete the task."
-        } else {
-            "Tools have been disabled, check the active tool list before trying to call any."
+        let tools = match self.mode {
+            Mode::Plan => {
+                "Plan mode is active. Only read-only tools are available: `read_file`, `ask_user`, and `current_datetime`. Discuss the plan with the user and do not make changes yet."
+            }
+            Mode::Agent => {
+                "Tools are available.\nOnly use the `shell_command` tool if other tools cannot complete the task."
+            }
+            Mode::Ask => {
+                "Tools have been disabled, check the active tool list before trying to call any."
+            }
         };
         match std::env::current_dir() {
             Ok(dir) => format!("{tools}\nCurrent working directory: {}", dir.display()),

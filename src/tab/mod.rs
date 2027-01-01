@@ -8,7 +8,7 @@ use std::sync::Arc;
 
 use crate::builtins::Registry;
 use crate::chat::session::{self, Session};
-use crate::chat::{Chat, Image, Message, Role};
+use crate::chat::{Chat, Image, Message, Role, Tools};
 use crate::client::{LlmClient, Model};
 use crate::event::AppEvent;
 use crate::skills::SkillRegistry;
@@ -86,6 +86,33 @@ impl Tab {
 
     pub fn cancel(&mut self) {
         self.turn.cancel(&mut self.chat);
+    }
+
+    pub fn toggle_mode(&mut self) {
+        self.change_mode(|tools| tools.toggle());
+    }
+
+    pub fn toggle_plan(&mut self) {
+        self.change_mode(|tools| tools.toggle_plan());
+    }
+
+    fn change_mode(&mut self, change: impl FnOnce(&mut Tools)) {
+        if self.mode_change_blocked() {
+            return;
+        }
+        change(&mut self.chat.tools);
+        self.chat
+            .notice(format!("mode: {}", self.chat.tools.label()));
+    }
+
+    fn mode_change_blocked(&mut self) -> bool {
+        if self.chat.is_streaming() || self.turn.awaiting_approval() {
+            self.chat
+                .notice("can't change modes during a turn or approval".to_string());
+            true
+        } else {
+            false
+        }
     }
 
     pub fn discard_draft(&mut self) -> bool {
@@ -169,7 +196,7 @@ impl Tab {
             KeyCode::Right => self.input.move_right(),
             KeyCode::Home => self.input.line_home(),
             KeyCode::End => self.input.line_end(),
-            KeyCode::BackTab => self.chat.tools.toggle(),
+            KeyCode::BackTab => self.toggle_mode(),
             KeyCode::Tab => {
                 self.completer.accept(&mut self.input);
             }

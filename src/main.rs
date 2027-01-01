@@ -210,6 +210,7 @@ impl App {
             Command::Quit => self.running = false,
             Command::Close => self.close_active(),
             Command::Clear => self.active_tab().clear(),
+            Command::Plan => self.active_tab().toggle_plan(),
             Command::Skills => self.active_tab().list_skills(),
             Command::ActivateSkill(Some(name)) => self.active_tab().activate_skill(&name),
             Command::ActivateSkill(None) => self
@@ -253,9 +254,12 @@ impl App {
             ),
             Some(name) => {
                 if self.llm.has_model(&name) {
-                    self.active_tab().model = Model::new(name.clone());
+                    self.active_tab().model = Model::new(name);
                     self.load_model_info();
-                    format!("model: {name}; effort reset to max")
+                    format!(
+                        "model: {}; effort reset to max",
+                        self.active_tab().model.name()
+                    )
                 } else {
                     format!("unknown model: {name}; use {usage}")
                 }

@@ -114,7 +114,7 @@ impl Turn {
         let response = llm.stream(
             model,
             chat.messages(),
-            chat.tools.specs(&self.tools),
+            self.tools.specs(),
             &chat.tools.instruction(),
             move |event| stream(TurnEvent::Stream(event)),
         );
@@ -187,14 +187,21 @@ impl Turn {
             return;
         }
         for call in std::mem::take(&mut self.collected) {
-            let future = self.tools.run(&call.name, &call.arguments);
-            self.run(
-                Job {
-                    call,
-                    comment: None,
-                },
-                future,
-            );
+            let job = Job {
+                call,
+                comment: None,
+            };
+            if !chat.tools.allowed(&job.call.name) {
+                let message = format!(
+                    "tool '{}' is not available in {} mode",
+                    job.call.name,
+                    chat.tools.label()
+                );
+                self.output(job, Outcome::Failed(message));
+                continue;
+            }
+            let future = self.tools.run(&job.call.name, &job.call.arguments);
+            self.run(job, future);
         }
     }
 

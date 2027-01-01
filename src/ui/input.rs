@@ -58,8 +58,9 @@ impl StatefulWidget for &InputBox<'_> {
     type State = InputBoxState;
 
     fn render(self, area: Rect, buf: &mut Buffer, state: &mut InputBoxState) {
-        let inner = self.block().inner(area);
-        self.block().render(area, buf);
+        let block = self.block();
+        let inner = block.inner(area);
+        block.render(area, buf);
         if inner.width == 0 || inner.height == 0 {
             state.cursor = None;
             return;
