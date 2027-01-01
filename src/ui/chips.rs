@@ -1,18 +1,11 @@
 use crate::chat::Image;
-use ratatui::{
-    style::{Color, Style},
-    text::{Line, Span},
-};
+use crate::ui::magenta_bold;
+use ratatui::text::{Line, Span};
 
 pub fn chip_lines(images: &[Image]) -> Vec<Line<'static>> {
     images
         .iter()
-        .map(|image| {
-            Line::from(Span::styled(
-                chip_text(image),
-                Style::default().fg(Color::Magenta),
-            ))
-        })
+        .map(|image| Line::from(Span::styled(chip_text(image), magenta_bold())))
         .collect()
 }
 

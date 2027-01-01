@@ -17,12 +17,7 @@ impl Widget for &ContextUsage {
         Paragraph::new(format!(" {} / {} ", tokens(self.current), tokens(self.max)))
             .alignment(Alignment::Right)
             .render(
-                Rect {
-                    x: area.x + 1,
-                    y: area.bottom() - 1,
-                    width: area.width - 2,
-                    height: 1,
-                },
+                Rect::new(area.x + 1, area.bottom() - 1, area.width - 2, 1),
                 buf,
             );
     }
@@ -33,9 +28,12 @@ fn tokens(n: u32) -> String {
         return n.to_string();
     }
     let (whole, tenth) = (n / 1000, (n % 1000) / 100);
-    if tenth == 0 {
-        format!("{whole}k")
-    } else {
-        format!("{whole}.{tenth}k")
-    }
+    format!(
+        "{whole}{}k",
+        if tenth == 0 {
+            String::new()
+        } else {
+            format!(".{tenth}")
+        }
+    )
 }

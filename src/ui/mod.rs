@@ -1,3 +1,13 @@
+use crate::chat::ToolCall;
+use crate::tab::Tab;
+use ratatui::{
+    Frame,
+    layout::{Constraint, Layout, Rect},
+    style::{Color, Style},
+    text::{Line, Span},
+    widgets::Block,
+};
+
 mod approval;
 mod chips;
 mod context;
@@ -17,14 +27,33 @@ pub use input::{InputBox, InputBoxState};
 pub use popup::Popup;
 pub use tabs::{TabAction, TabInfo, TabsBar, tab_action, tab_action_at};
 
-use crate::tab::Tab;
-use ratatui::{
-    Frame,
-    layout::{Constraint, Layout, Rect},
-    style::{Color, Style},
-    text::{Line, Span},
-    widgets::Block,
-};
+pub const SHELL_TOOL: &str = if cfg!(windows) { "powershell" } else { "shell" };
+pub const SHELL_SYNTAX: &str = if cfg!(windows) { "ps1" } else { "sh" };
+
+pub fn dim() -> Style {
+    Style::default().fg(Color::DarkGray)
+}
+pub fn magenta_bold() -> Style {
+    Style::default().fg(Color::Magenta).bold()
+}
+pub fn selected_style() -> Style {
+    Style::default().bg(Color::DarkGray).bold()
+}
+
+pub fn argument(call: &ToolCall, key: &str) -> Option<String> {
+    serde_json::from_str::<serde_json::Value>(&call.arguments)
+        .ok()?
+        .get(key)?
+        .as_str()
+        .map(str::to_owned)
+}
+
+pub fn shell_command(call: &ToolCall) -> Option<(&'static str, String)> {
+    if call.name != SHELL_TOOL {
+        return None;
+    }
+    Some((SHELL_SYNTAX, argument(call, "command")?))
+}
 
 fn bordered_yellow() -> Block<'static> {
     Block::bordered().border_style(Style::default().fg(Color::Yellow))
@@ -45,10 +74,7 @@ pub fn draw(
     quit_pending: bool,
     highlighter: &Highlighter,
 ) -> Rect {
-    let context = match (tab.turn.context_used(), tab.model.context_window()) {
-        (Some(current), Some(max)) => Some((current, max)),
-        _ => None,
-    };
+    let context = tab.turn.context_used().zip(tab.model.context_window());
     let conversation = Conversation {
         messages: tab.chat.messages(),
         rewind: tab.rewind,
@@ -73,11 +99,10 @@ pub fn draw(
     let inner = frame.area();
     let terminal_height = inner.height.max(3);
     let approval = ApprovalBar::new(&tab.turn.approval, highlighter, mode, color, model, effort);
-    let input_height = if let Some(approval) = &approval {
-        approval.height(inner.width.saturating_sub(2), terminal_height)
-    } else {
-        input.height(inner.width.saturating_sub(2) as usize, terminal_height)
-    };
+    let input_height = approval.as_ref().map_or_else(
+        || input.height(inner.width.saturating_sub(2) as usize, terminal_height),
+        |approval| approval.height(inner.width.saturating_sub(2), terminal_height),
+    );
     let [tab_area, conv_area, input_area] = Layout::vertical([
         Constraint::Length(1),
         Constraint::Min(1),

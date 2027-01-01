@@ -1,11 +1,11 @@
 use crate::builtins::Detail;
 use crate::chat::ToolCall;
 use crate::turn::Approval;
-use crate::ui::Highlighter;
+use crate::ui::{Highlighter, dim, magenta_bold, shell_command};
 use ratatui::{
     buffer::Buffer,
     layout::Rect,
-    style::{Color, Style, Stylize},
+    style::{Color, Modifier, Style, Stylize},
     text::{Line, Span},
     widgets::{Paragraph, Widget, Wrap},
 };
@@ -13,11 +13,27 @@ use ratatui::{
 const ARGUMENTS_LIMIT: usize = 2000;
 
 fn bold_if(on: bool) -> Style {
-    if on {
-        Style::default().bold()
+    Style::default().add_modifier(if on {
+        Modifier::BOLD
     } else {
-        Style::default()
-    }
+        Modifier::empty()
+    })
+}
+
+fn truncate(text: &str, limit: usize) -> (&str, bool) {
+    let end = text.floor_char_boundary(limit.min(text.len()));
+    (&text[..end], end < text.len())
+}
+
+fn ellipsis() -> Span<'static> {
+    Span::styled("…", dim())
+}
+
+fn bold_spans(spans: Vec<Span<'static>>, selected: bool) -> Vec<Span<'static>> {
+    spans
+        .into_iter()
+        .map(|span| if selected { span.bold() } else { span })
+        .collect()
 }
 
 pub struct ApprovalBar {
@@ -38,14 +54,13 @@ impl ApprovalBar {
         if !approval.is_waiting() {
             return None;
         }
-        let title = if approval.editor.editing() && approval.is_ask() {
-            " enter send choice + comment · esc clear "
-        } else if approval.editor.editing() {
-            " enter done · esc clear "
-        } else if approval.is_ask() {
-            " ↑↓ select · enter answer · 1-9 pick · tab comment · n decline · esc decline all "
-        } else {
-            " ↑↓ select · y approve · n deny · tab comment · a approve all · esc deny all "
+        let title = match (approval.editor.editing(), approval.is_ask()) {
+            (true, true) => " enter send choice + comment · esc clear ",
+            (true, _) => " enter done · esc clear ",
+            (_, true) => {
+                " ↑↓ select · enter answer · 1-9 pick · tab comment · n decline · esc decline all "
+            }
+            _ => " ↑↓ select · y approve · n deny · tab comment · a approve all · esc deny all ",
         };
         Some(Self {
             paragraph: Self::paragraph(approval, highlighter),
@@ -72,8 +87,11 @@ impl ApprovalBar {
         }
         let editor = &approval.editor;
         if editor.editing() || !editor.text().is_empty() {
-            let cursor = if editor.editing() { "▏" } else { "" };
-            lines.push(Line::from(format!("comment: {}{cursor}", editor.text())));
+            lines.push(Line::from(format!(
+                "comment: {}{}",
+                editor.text(),
+                if editor.editing() { "▏" } else { "" }
+            )));
         }
         Paragraph::new(lines).wrap(Wrap { trim: true })
     }
@@ -84,7 +102,7 @@ impl ApprovalBar {
         question: &str,
         options: &[String],
     ) -> Vec<Line<'static>> {
-        let marker = Style::default().fg(Color::Magenta).bold();
+        let marker = magenta_bold();
         let mut lines = vec![Line::styled(question.to_string(), bold_if(selected))];
         for (number, option) in options.iter().enumerate() {
             let current = selected && number == selected_option;
@@ -103,35 +121,26 @@ impl ApprovalBar {
         call: &ToolCall,
         detail: &Detail,
     ) -> Vec<Line<'static>> {
-        let marker = Span::styled(
-            if selected { "> " } else { "  " },
-            Style::default().fg(Color::Magenta).bold(),
-        );
+        let marker = Span::styled(if selected { "> " } else { "  " }, magenta_bold());
         let name = Span::styled(
             format!("{} ", call.name),
             bold_if(selected).fg(Color::Magenta),
         );
         let mut lines = Vec::new();
-        let (mut spans, all_arguments) = match &call.reason {
-            Some(reason) => {
-                lines.push(Line::from(vec![
-                    marker,
-                    Span::styled(reason.text.clone(), bold_if(selected)),
-                ]));
-                (vec![Span::raw("  "), name], &reason.arguments)
-            }
-            None => (vec![marker, name], &call.arguments),
+        let (mut spans, all_arguments) = if let Some(reason) = &call.reason {
+            lines.push(Line::from(vec![
+                marker,
+                Span::styled(reason.text.clone(), bold_if(selected)),
+            ]));
+            (vec![Span::raw("  "), name], &reason.arguments)
+        } else {
+            (vec![marker, name], &call.arguments)
         };
-        if !matches!(detail, Detail::Diff(_)) {
-            let arguments = &all_arguments[..all_arguments.floor_char_boundary(ARGUMENTS_LIMIT)];
-            spans.extend(
-                highlighter
-                    .json_spans(arguments)
-                    .into_iter()
-                    .map(|span| if selected { span.bold() } else { span }),
-            );
-            if arguments.len() < all_arguments.len() {
-                spans.push(Span::styled("…", Style::default().fg(Color::DarkGray)));
+        if !matches!(detail, Detail::Diff(_)) && shell_command(call).is_none() {
+            let (arguments, truncated) = truncate(all_arguments, ARGUMENTS_LIMIT);
+            spans.extend(bold_spans(highlighter.json_spans(arguments), selected));
+            if truncated {
+                spans.push(ellipsis());
             }
         }
         lines.push(Line::from(spans));
@@ -142,7 +151,11 @@ impl ApprovalBar {
 impl Widget for ApprovalBar {
     fn render(self, area: Rect, buf: &mut Buffer) {
         self.paragraph
-            .block(super::bordered_yellow().title(self.title).title_top(self.status))
+            .block(
+                super::bordered_yellow()
+                    .title(self.title)
+                    .title_top(self.status),
+            )
             .render(area, buf);
     }
 }

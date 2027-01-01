@@ -34,10 +34,23 @@ impl Highlighter {
         }
     }
 
+    pub fn code_lines(&self, extension: &str, text: &str) -> Vec<Line<'static>> {
+        self.highlight_rows(&mut self.extension_state(extension), text)
+            .into_iter()
+            .map(Line::from)
+            .collect()
+    }
+
     pub fn json_spans(&self, text: &str) -> Vec<Span<'static>> {
-        let mut state = self.extension_state("json");
+        self.highlight_rows(&mut self.extension_state("json"), text)
+            .into_iter()
+            .flatten()
+            .collect()
+    }
+
+    fn highlight_rows(&self, state: &mut CodeState, text: &str) -> Vec<Vec<Span<'static>>> {
         LinesWithEndings::from(text)
-            .flat_map(|row| self.code_spans(&mut state, row))
+            .map(|row| self.code_spans(state, row))
             .collect()
     }
 
@@ -86,7 +99,7 @@ impl Highlighter {
     pub fn code_state(&self, path: &str) -> CodeState {
         let extension = Path::new(path)
             .extension()
-            .and_then(|extension| extension.to_str())
+            .and_then(|e| e.to_str())
             .unwrap_or_default();
         self.extension_state(extension)
     }

@@ -37,16 +37,25 @@ impl InputBox<'_> {
     }
 
     fn block(&self) -> Block<'static> {
-        let block = if self.quit_pending {
-            super::bordered_yellow().title(" (press ctrl+c again to quit) ")
+        let title = if self.quit_pending {
+            Some(" (press ctrl+c again to quit) ")
         } else if self.has_selection {
-            super::bordered_yellow().title(" (y or right-click: copy, esc: clear) ")
+            Some(" (y or right-click: copy, esc: clear) ")
         } else if self.rewind.is_some() {
-            super::bordered_yellow().title(" (rewound — Enter to overwrite, Esc to cancel) ")
+            Some(" (rewound — Enter to overwrite, Esc to cancel) ")
         } else {
-            super::bordered_yellow()
+            None
         };
-        block.title_top(super::status_title(self.mode, self.color, self.model, self.effort))
+        let mut block = super::bordered_yellow();
+        if let Some(title) = title {
+            block = block.title(title);
+        }
+        block.title_top(super::status_title(
+            self.mode,
+            self.color,
+            self.model,
+            self.effort,
+        ))
     }
 }
 
@@ -63,22 +72,15 @@ impl StatefulWidget for &InputBox<'_> {
         }
         let chips = self.pending.len() as u16;
         if chips > 0 {
-            Paragraph::new(chip_lines(self.pending)).render(
-                Rect {
-                    x: inner.x,
-                    y: inner.y,
-                    width: inner.width,
-                    height: chips,
-                },
-                buf,
-            );
+            Paragraph::new(chip_lines(self.pending))
+                .render(Rect::new(inner.x, inner.y, inner.width, chips), buf);
         }
-        let text_area = Rect {
-            x: inner.x,
-            y: inner.y + chips,
-            width: inner.width,
-            height: inner.height.saturating_sub(chips),
-        };
+        let text_area = Rect::new(
+            inner.x,
+            inner.y + chips,
+            inner.width,
+            inner.height.saturating_sub(chips),
+        );
         if text_area.width == 0 || text_area.height == 0 {
             state.cursor = None;
             return;
@@ -108,16 +110,9 @@ fn wrap_segments(line: &str, width: usize) -> Vec<(usize, usize)> {
             continue;
         }
         if cur_w + w > width && cur_w > 0 {
-            match space_at {
-                Some(sb) if sb > seg_start => {
-                    segs.push((seg_start, sb));
-                    seg_start = sb;
-                }
-                _ => {
-                    segs.push((seg_start, byte));
-                    seg_start = byte;
-                }
-            }
+            let break_at = space_at.filter(|&sb| sb > seg_start).unwrap_or(byte);
+            segs.push((seg_start, break_at));
+            seg_start = break_at;
             cur_w = 0;
         }
         cur_w += w;

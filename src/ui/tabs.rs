@@ -1,8 +1,9 @@
+use crate::ui::selected_style;
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers, MouseButton, MouseEvent, MouseEventKind};
 use ratatui::{
     buffer::Buffer,
     layout::{Position, Rect},
-    style::{Color, Style},
+    style::Style,
     text::{Line, Span},
     widgets::{Paragraph, Widget},
 };
@@ -75,12 +76,10 @@ impl Widget for &TabsBar<'_> {
             .iter()
             .enumerate()
             .map(|(i, tab)| {
-                let style = if i == self.active {
-                    Style::default().bg(Color::DarkGray).bold()
-                } else {
-                    Style::default()
-                };
-                Span::styled(tab_label(i, tab), style)
+                Span::styled(
+                    tab_label(i, tab),
+                    (i == self.active).then(selected_style).unwrap_or_default(),
+                )
             })
             .chain([Span::styled(NEW_TAB_LABEL, Style::default())])
             .collect();

@@ -4,7 +4,7 @@ use std::io;
 
 use crate::builtins::AskUser;
 use crate::chat::{Message, Role, ToolCall};
-use crate::ui::{Highlighter, MarkdownState, chip_lines};
+use crate::ui::{Highlighter, MarkdownState, chip_lines, dim, magenta_bold, shell_command};
 use crossterm::clipboard::CopyToClipboard;
 use crossterm::event::{KeyCode, KeyEvent, MouseButton, MouseEvent, MouseEventKind};
 use crossterm::execute;
@@ -22,11 +22,11 @@ const SELECT_BG: Color = Color::DarkGray;
 const CLIPBOARD_LIMIT: usize = 32 * 1024;
 
 fn collapsed_preview(output: &str) -> String {
-    let total = output.lines().count();
-    match output.lines().next() {
-        Some(first) if total > 1 => {
-            format!("{first}\n… (+{} more lines, click to expand)", total - 1)
-        }
+    match output.split_once('\n') {
+        Some((first, rest)) if !rest.is_empty() => format!(
+            "{first}\n… (+{} more lines, click to expand)",
+            rest.lines().count()
+        ),
         _ => output.to_string(),
     }
 }
@@ -35,11 +35,22 @@ fn tool_title(call: &ToolCall) -> String {
     if let Some(reason) = &call.reason {
         return format!("{} — {}", call.name, reason.text);
     }
-    if call.diff.is_some() {
+    if call.diff.is_some() || shell_command(call).is_some() {
         return call.name.clone();
     }
     let body = AskUser::describe(call);
     format!("{} {}", call.name, body.as_ref().unwrap_or(&call.arguments))
+}
+
+fn rows(lines: &[Vec<(Line<'static>, usize)>]) -> usize {
+    lines.iter().flatten().map(|(_, rows)| *rows).sum()
+}
+
+fn counted(line: Line<'static>, width: u16) -> (Line<'static>, usize) {
+    let rows = Paragraph::new(line.clone())
+        .wrap(Wrap { trim: false })
+        .line_count(width.max(1));
+    (line, rows)
 }
 
 fn source_text(msg: &Message) -> Cow<'_, str> {
@@ -62,8 +73,8 @@ fn message_lines(
     state: &mut MarkdownState,
 ) -> Vec<Line<'static>> {
     let plain = Style::default();
-    let dim = plain.fg(Color::DarkGray);
-    let tool = plain.fg(Color::Magenta).bold();
+    let dim = dim();
+    let tool = magenta_bold();
     let collapsible = |text| {
         if expanded {
             Cow::Borrowed(text)
@@ -71,7 +82,7 @@ fn message_lines(
             Cow::Owned(collapsed_preview(text))
         }
     };
-    let (label, label_style, body_style, body) = match msg {
+    let (label, mut label_style, mut body_style, body) = match msg {
         Message::Chat(m) if m.role == Role::Developer => (
             "developer: ",
             dim.bold(),
@@ -79,9 +90,10 @@ fn message_lines(
             Cow::Borrowed(m.text.as_str()),
         ),
         Message::Chat(m) => {
-            let (label, color) = match m.role {
-                Role::User => ("user: ", Color::Cyan),
-                _ => ("assistant: ", Color::Green),
+            let (label, color) = if m.role == Role::User {
+                ("user: ", Color::Cyan)
+            } else {
+                ("assistant: ", Color::Green)
             };
             (
                 label,
@@ -117,11 +129,10 @@ fn message_lines(
         }
         Message::Notice(text) => ("notice: ", dim, dim, Cow::Borrowed(text.as_str())),
     };
-    let (label_style, body_style) = if dimmed {
-        (dim, dim)
-    } else {
-        (label_style, body_style)
-    };
+    if dimmed {
+        label_style = dim;
+        body_style = dim;
+    }
     let markdown = !dimmed
         && match msg {
             Message::Chat(m) => m.role != Role::Developer,
@@ -147,6 +158,15 @@ fn message_lines(
     if let Message::ToolCall(call) = msg {
         if let Some(diff) = &call.diff {
             lines.extend(super::diff::diff_lines(diff, highlighter));
+        } else if let Some((extension, command)) = shell_command(call) {
+            lines.extend(if dimmed {
+                command
+                    .split('\n')
+                    .map(|row| Line::styled(row.to_owned(), dim))
+                    .collect::<Vec<_>>()
+            } else {
+                highlighter.code_lines(extension, &command)
+            });
         } else if let Some(reason) = &call.reason {
             lines.push(Line::styled(reason.arguments.clone(), dim));
         }
@@ -156,12 +176,8 @@ fn message_lines(
 }
 
 fn bold_spans(text: &str, style: Style) -> Vec<Span<'static>> {
-    let bold = style.bold();
-    let mut spans = Vec::new();
-    let mut seg = 0;
-    let mut from = 0;
-    let mut open = false;
-    let mut open_at = 0;
+    let (bold, mut spans) = (style.bold(), Vec::new());
+    let (mut seg, mut from, mut open, mut open_at) = (0, 0, false, 0);
     while let Some(rel) = text[from..].find('*') {
         let at = from + rel;
         if at > seg {
@@ -217,14 +233,7 @@ impl StatefulWidget for &Conversation<'_> {
         state.sync(self.messages, area.width, self.rewind, self.highlighter);
         state.clamp_scroll(area.height);
         if let Some(index) = state.scroll_to.take() {
-            let offset: usize = state
-                .layout
-                .iter()
-                .take(index)
-                .flatten()
-                .map(|(_, rows)| *rows)
-                .sum();
-            state.scroll = offset.min(state.scroll_max as usize) as u16;
+            state.scroll = rows(&state.layout[..index]).min(state.scroll_max as usize) as u16;
             state.follow = false;
         }
         state.render_lines(area, buf);
@@ -255,34 +264,18 @@ impl ConversationView {
             Paragraph::new(line.clone())
                 .wrap(Wrap { trim: false })
                 .scroll((skip as u16, 0))
-                .render(
-                    Rect {
-                        x: area.x,
-                        y: area.y + y,
-                        width: area.width,
-                        height: visible,
-                    },
-                    buf,
-                );
+                .render(Rect::new(area.x, area.y + y, area.width, visible), buf);
             y += visible;
             skip = 0;
         }
     }
 
     pub fn scroll_up(&mut self, amount: u16) {
-        let next = self.scroll.saturating_sub(amount);
-        if next < self.scroll {
-            self.follow = false;
-            self.scroll = next;
-        }
+        self.scroll_by(-(amount as i32));
     }
 
     pub fn scroll_down(&mut self, amount: u16) {
-        self.scroll = self.scroll.saturating_add(amount);
-        if self.scroll >= self.scroll_max {
-            self.scroll = self.scroll_max;
-            self.follow = true;
-        }
+        self.scroll_by(amount as i32);
     }
 
     pub fn page_up(&mut self) {
@@ -291,6 +284,11 @@ impl ConversationView {
 
     pub fn page_down(&mut self) {
         self.scroll_down(self.area.height.max(1));
+    }
+
+    fn scroll_by(&mut self, delta: i32) {
+        self.scroll = (self.scroll as i32 + delta).clamp(0, self.scroll_max as i32) as u16;
+        self.follow = self.scroll >= self.scroll_max;
     }
 
     fn clamp_scroll(&mut self, height: u16) {
@@ -318,12 +316,12 @@ impl ConversationView {
         if !self.has_selection() {
             return false;
         }
-        match key.code {
-            KeyCode::Char('y') if key.modifiers.is_empty() => {
+        match (key.code, key.modifiers.is_empty(), streaming) {
+            (KeyCode::Char('y'), true, _) => {
                 self.copy_selection();
                 true
             }
-            KeyCode::Esc if !streaming => {
+            (KeyCode::Esc, _, false) => {
                 self.clear_selection();
                 true
             }
@@ -421,16 +419,14 @@ impl ConversationView {
         if !self.expanded.remove(&index) {
             self.expanded.insert(index);
         }
-        let stale_rows: usize = self.layout[index].iter().map(|(_, rows)| rows).sum();
-        self.layout[index] = self.layout_message(
+        let fresh = self.layout_message(
             msg,
             index,
             0,
             highlighter,
             &mut highlighter.markdown_state(),
         );
-        let new_rows: usize = self.layout[index].iter().map(|(_, rows)| rows).sum();
-        self.total_rows = self.total_rows - stale_rows + new_rows;
+        self.replace(index, fresh, None);
     }
 
     pub fn scroll_to_message(&mut self, index: usize) {
@@ -463,14 +459,15 @@ impl ConversationView {
         } else {
             0
         };
-        if messages.len() != self.layout.len() {
+        if messages.len() != self.layout.len() && (self.follow || self.scroll >= self.scroll_max) {
             self.follow = true;
         }
         self.width = width;
         let tail = messages.last().map(source_text).unwrap_or_default();
         if stable && tail.starts_with(&self.tail_text) {
-            if let Some(msg) = messages.last()
-                && tail.len() > self.tail_text.len()
+            if let Some(msg) = messages
+                .last()
+                .filter(|_| tail.len() > self.tail_text.len())
             {
                 self.grow_tail(msg, messages.len() - 1, highlighter);
             }
@@ -483,7 +480,7 @@ impl ConversationView {
                 .push(self.layout_message(msg, index, 0, highlighter, &mut state));
             self.tail_state = Some(state);
         }
-        self.total_rows = self.layout.iter().flatten().map(|(_, rows)| *rows).sum();
+        self.total_rows = rows(&self.layout);
         self.tail_text = tail.to_string();
     }
 
@@ -498,21 +495,24 @@ impl ConversationView {
         } else {
             0
         };
-        let mut state = match self.tail_state.take() {
-            Some(state) if from > 0 => state,
-            _ => highlighter.markdown_state(),
+        let mut state = if let Some(state) = self.tail_state.take().filter(|_| from > 0) {
+            state
+        } else {
+            highlighter.markdown_state()
         };
         let fresh = self.layout_message(msg, index, from, highlighter, &mut state);
         self.tail_state = Some(state);
-        let lines = &mut self.layout[index];
-        let stale_rows: usize = lines.iter().map(|(_, rows)| rows).sum();
-        let stale = if from == 0 { lines.len() } else { 2 };
-        lines.truncate(lines.len().saturating_sub(stale));
-        lines.extend(fresh);
-        let new_rows: usize = lines.iter().map(|(_, rows)| rows).sum();
-        self.total_rows = self.total_rows - stale_rows + new_rows;
+        self.replace(index, fresh, if from == 0 { None } else { Some(2) });
         self.tail_text
             .push_str(&source_text(msg)[self.tail_text.len()..]);
+    }
+
+    fn replace(&mut self, index: usize, fresh: Vec<(Line<'static>, usize)>, drop: Option<usize>) {
+        let stale_rows = rows(std::slice::from_ref(&self.layout[index]));
+        let lines = &mut self.layout[index];
+        lines.truncate(drop.map_or(0, |drop| lines.len().saturating_sub(drop)));
+        lines.extend(fresh);
+        self.total_rows = self.total_rows - stale_rows + rows(std::slice::from_ref(lines));
     }
 
     fn layout_message(
@@ -533,22 +533,16 @@ impl ConversationView {
             state,
         )
         .into_iter()
-        .map(|line| {
-            let rows = Paragraph::new(line.clone())
-                .wrap(Wrap { trim: false })
-                .line_count(self.width.max(1));
-            (line, rows)
-        })
+        .map(|line| counted(line, self.width))
         .collect();
         if dimmed && from == 0 && self.rewind == Some(index) {
-            let divider = Line::styled(
-                "— rewound: Enter overwrites from here —",
-                Style::default().fg(Color::DarkGray),
+            lines.insert(
+                0,
+                counted(
+                    Line::styled("— rewound: Enter overwrites from here —", dim()),
+                    self.width,
+                ),
             );
-            let rows = Paragraph::new(divider.clone())
-                .wrap(Wrap { trim: false })
-                .line_count(self.width.max(1));
-            lines.insert(0, (divider, rows));
         }
         lines
     }
@@ -569,17 +563,13 @@ struct Selection {
 impl Selection {
     fn text(&self, rows: &[String]) -> String {
         let (lo, hi) = self.ordered();
-        let mut parts = Vec::new();
-        for y in lo.y..=hi.y {
-            let Some(row) = rows.get(y as usize) else {
-                continue;
-            };
-            let (from, to) = selection_span(lo, hi, y);
-            let from = char_index(row, from.min(row.width()));
-            let to = char_index(row, to.min(row.width()));
-            parts.push(row[from..to].to_string());
-        }
-        parts.join("\n")
+        selection_rows(lo, hi, rows)
+            .map(|(_, row, (from, to))| {
+                row[char_index(row, from.min(row.width()))..char_index(row, to.min(row.width()))]
+                    .to_string()
+            })
+            .collect::<Vec<_>>()
+            .join("\n")
     }
 
     fn ordered(&self) -> (Position, Position) {
@@ -589,6 +579,17 @@ impl Selection {
             (self.focus, self.anchor)
         }
     }
+}
+
+fn selection_rows<'a>(
+    lo: Position,
+    hi: Position,
+    rows: &'a [String],
+) -> impl Iterator<Item = (u16, &'a String, (usize, usize))> + 'a {
+    (lo.y..=hi.y).filter_map(move |y| {
+        rows.get(y as usize)
+            .map(|row| (y, row, selection_span(lo, hi, y)))
+    })
 }
 
 fn selection_span(lo: Position, hi: Position, y: u16) -> (usize, usize) {
@@ -624,13 +625,8 @@ fn extract_rows(buf: &Buffer, area: Rect) -> Vec<String> {
 
 fn highlight_selection(buf: &mut Buffer, area: Rect, sel: &Selection, rows: &[String]) {
     let (lo, hi) = sel.ordered();
-    for y in lo.y..=hi.y {
-        let Some(row) = rows.get(y as usize) else {
-            continue;
-        };
-        let width = row.width();
-        let (from, to) = selection_span(lo, hi, y);
-        for x in from.min(width)..to.min(width) {
+    for (y, row, (from, to)) in selection_rows(lo, hi, rows) {
+        for x in from.min(row.width())..to.min(row.width()) {
             buf[(area.x + x as u16, area.y + y)].set_style(Style::new().bg(SELECT_BG));
         }
     }

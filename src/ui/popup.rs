@@ -1,7 +1,7 @@
+use crate::ui::selected_style;
 use ratatui::{
     buffer::Buffer,
     layout::Rect,
-    style::{Color, Style},
     text::Line,
     widgets::{Clear, Paragraph, Widget},
 };
@@ -28,25 +28,20 @@ impl Widget for &Popup<'_> {
             .iter()
             .map(|m| m.width() + 4)
             .max()
-            .unwrap_or(0)
+            .unwrap_or_default()
             .min(area.width as usize) as u16;
         let height = (cap + 2) as u16;
-        let popup_area = Rect {
-            x: area.x,
-            y: area.bottom().saturating_sub(height),
-            width,
-            height,
-        };
+        let popup_area = Rect::new(area.x, area.bottom().saturating_sub(height), width, height);
         let lines: Vec<Line> = visible
             .iter()
             .enumerate()
             .map(|(i, m)| {
-                let style = if start + i == selected {
-                    Style::default().bg(Color::DarkGray).bold()
-                } else {
-                    Style::default()
-                };
-                Line::styled(format!(" {m} "), style)
+                Line::styled(
+                    format!(" {m} "),
+                    (start + i == selected)
+                        .then(selected_style)
+                        .unwrap_or_default(),
+                )
             })
             .collect();
         Clear.render(popup_area, buf);

@@ -4,7 +4,10 @@ use ratatui::{
 };
 use similar::{ChangeTag, TextDiff};
 
-use super::highlight::{CodeState, Highlighter};
+use super::{
+    dim,
+    highlight::{CodeState, Highlighter},
+};
 
 const ADDED: Color = Color::Rgb(0x39, 0x45, 0x45);
 const ADDED_WORD: Color = Color::Rgb(0x54, 0x6d, 0x5c);
@@ -37,16 +40,12 @@ pub fn diff_lines(diff: &str, highlighter: &Highlighter) -> Vec<Line<'static>> {
         old.clear();
         new.clear();
         in_hunk |= row.starts_with('@');
-        match row.strip_prefix(' ').filter(|_| in_hunk) {
-            Some(text) => {
-                let mut spans = vec![Span::raw(" ")];
-                spans.extend(highlighter.code_spans(&mut state, &format!("{text}\n")));
-                lines.push(Line::from(spans));
-            }
-            None => lines.push(Line::styled(
-                row.to_owned(),
-                Style::default().fg(Color::DarkGray),
-            )),
+        if in_hunk && let Some(text) = row.strip_prefix(' ') {
+            let mut spans = vec![Span::raw(" ")];
+            spans.extend(highlighter.code_spans(&mut state, &format!("{text}\n")));
+            lines.push(Line::from(spans));
+        } else {
+            lines.push(Line::styled(row.to_owned(), dim()));
         }
     }
     lines.extend(changed_lines(&old, &new, highlighter, &mut state));
