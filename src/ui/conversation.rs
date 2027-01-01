@@ -3,7 +3,7 @@ use std::collections::HashSet;
 use std::io;
 
 use crate::builtins::AskUser;
-use crate::chat::{Message, Role, ToolCall};
+use crate::chat::{Message, Role, ToolCall, ToolOutput};
 use crate::ui::{Highlighter, MarkdownState, chip_lines, dim, magenta_bold, shell_command};
 use crossterm::clipboard::CopyToClipboard;
 use crossterm::event::{KeyCode, KeyEvent, MouseButton, MouseEvent, MouseEventKind};
@@ -29,6 +29,29 @@ fn collapsed_preview(output: &str) -> String {
         ),
         _ => output.to_string(),
     }
+}
+
+fn paired_output(messages: &[Message], index: usize) -> Option<&ToolOutput> {
+    let Message::ToolCall(call) = messages.get(index)? else {
+        return None;
+    };
+    match messages.get(index + 1) {
+        Some(Message::ToolOutput(out)) if out.call_id == call.call_id => Some(out),
+        _ => None,
+    }
+}
+
+fn output_body(out: &ToolOutput, expanded: bool) -> String {
+    let text = out.text().replace('\t', "    ");
+    if expanded {
+        return text;
+    }
+    let mut preview = collapsed_preview(&text);
+    if preview.chars().count() > 200 {
+        preview = preview.chars().take(200).collect();
+        preview.push_str("… (click to expand)");
+    }
+    preview
 }
 
 fn tool_title(call: &ToolCall) -> String {
@@ -74,6 +97,7 @@ fn source_text(msg: &Message) -> Cow<'_, str> {
 
 fn message_lines(
     msg: &Message,
+    output: Option<&ToolOutput>,
     expanded: bool,
     from: usize,
     dimmed: bool,
@@ -81,12 +105,6 @@ fn message_lines(
     highlighter: &Highlighter,
     state: &mut MarkdownState,
 ) -> Vec<Line<'static>> {
-    if let Message::ToolOutput(out) = msg
-        && out.name == "read_file"
-        && !out.is_error()
-    {
-        return Vec::new();
-    }
     let plain = Style::default();
     let dim = dim();
     let tool = magenta_bold();
@@ -124,23 +142,12 @@ fn message_lines(
         Message::Thinking(t) => ("thinking: ", dim, dim, collapsible(&t.text)),
         Message::ToolCall(call) => ("tool: ", tool, plain, Cow::Owned(tool_title(call))),
         Message::ToolOutput(out) => {
-            let text = out.text().replace('\t', "    ");
             let body_style = if out.is_error() {
                 plain.fg(Color::Red)
             } else {
                 plain
             };
-            let body = if expanded {
-                Cow::Owned(text)
-            } else {
-                let mut preview = collapsed_preview(&text);
-                if preview.chars().count() > 200 {
-                    preview = preview.chars().take(200).collect();
-                    preview.push_str("… (click to expand)");
-                }
-                Cow::Owned(preview)
-            };
-            ("tool result: ", tool, body_style, body)
+            ("tool result: ", tool, body_style, Cow::Owned(output_body(out, expanded)))
         }
         Message::Notice(text) => ("notice: ", dim, dim, Cow::Borrowed(text.as_str())),
     };
@@ -185,7 +192,23 @@ fn message_lines(
         } else if let Some(reason) = &call.reason {
             lines.push(Line::styled(reason.arguments.clone(), dim));
         }
-        if pending {
+        if let Some(output) = output
+            && !(output.name == "read_file" && !output.is_error())
+        {
+            let style = if dimmed {
+                dim
+            } else if output.is_error() {
+                plain.fg(Color::Red)
+            } else {
+                plain
+            };
+            lines.extend(
+                output_body(output, expanded)
+                    .split('\n')
+                    .map(|row| Line::from(bold_spans(row, style))),
+            );
+        }
+        if pending && output.is_none() {
             lines.push(Line::styled("… running", dim));
         }
     }
@@ -431,11 +454,16 @@ impl ConversationView {
         let Some(index) = hit else {
             return;
         };
-        let Some(msg @ (Message::ToolOutput(_) | Message::Thinking(_))) = messages.get(index)
-        else {
+        let Some(msg) = messages.get(index) else {
             return;
         };
-        let key = expand_key(msg).unwrap().to_owned();
+        let output = paired_output(messages, index);
+        let Some(key) = (match msg {
+            Message::ToolCall(_) => output.map(|out| out.call_id.clone()),
+            _ => expand_key(msg).map(str::to_owned),
+        }) else {
+            return;
+        };
         if !self.expanded.remove(&key) {
             self.expanded.insert(key);
         }
@@ -443,6 +471,7 @@ impl ConversationView {
             msg,
             index,
             0,
+            output,
             highlighter,
             &mut highlighter.markdown_state(),
         );
@@ -496,10 +525,18 @@ impl ConversationView {
             })
             .collect();
         self.layout.clear();
+        let mut skip = false;
         for (index, msg) in messages.iter().enumerate() {
+            if skip {
+                self.layout.push(Vec::new());
+                skip = false;
+                continue;
+            }
+            let output = paired_output(messages, index);
+            skip = output.is_some();
             let mut state = highlighter.markdown_state();
             self.layout
-                .push(self.layout_message(msg, index, 0, highlighter, &mut state));
+                .push(self.layout_message(msg, index, 0, output, highlighter, &mut state));
             self.tail_state = Some(state);
         }
         self.total_rows = rows(&self.layout);
@@ -522,7 +559,7 @@ impl ConversationView {
         } else {
             highlighter.markdown_state()
         };
-        let fresh = self.layout_message(msg, index, from, highlighter, &mut state);
+        let fresh = self.layout_message(msg, index, from, None, highlighter, &mut state);
         self.tail_state = Some(state);
         self.replace(index, fresh, if from == 0 { None } else { Some(2) });
         self.tail_text
@@ -542,15 +579,19 @@ impl ConversationView {
         msg: &Message,
         index: usize,
         from: usize,
+        output: Option<&ToolOutput>,
         highlighter: &Highlighter,
         state: &mut MarkdownState,
     ) -> Vec<(Line<'static>, usize)> {
         let dimmed = self.rewind.is_some_and(|r| index >= r);
         let pending =
             matches!(msg, Message::ToolCall(call) if !self.completed.contains(&call.call_id));
-        let expanded = expand_key(msg).is_some_and(|key| self.expanded.contains(key));
+        let expanded = match output {
+            Some(out) => self.expanded.contains(&out.call_id),
+            None => expand_key(msg).is_some_and(|key| self.expanded.contains(key)),
+        };
         let mut lines: Vec<(Line<'static>, usize)> =
-            message_lines(msg, expanded, from, dimmed, pending, highlighter, state)
+            message_lines(msg, output, expanded, from, dimmed, pending, highlighter, state)
                 .into_iter()
                 .map(|line| counted(line, self.width))
                 .collect();
