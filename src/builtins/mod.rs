@@ -1,4 +1,5 @@
 mod ask;
+mod command;
 mod datetime;
 mod fetch;
 mod file;
@@ -7,18 +8,15 @@ mod powershell;
 #[cfg(not(windows))]
 mod shell;
 
-use std::fmt::{self, Display, Formatter};
-
-use tools::Output;
-
 pub use ask::AskUser;
+pub use command::run_command;
 pub use datetime::CurrentDateTime;
 pub use fetch::Fetch;
 pub use file::{DeleteFile, EditFile, ReadFile, WriteFile};
 #[cfg(windows)]
-pub use powershell::Powershell;
+pub use powershell::Powershell as Shell;
 #[cfg(not(windows))]
-pub use shell::ShellCommand;
+pub use shell::Shell;
 
 #[derive(Default)]
 pub enum Detail {
@@ -46,39 +44,4 @@ pub fn truncate(text: &str, max_bytes: usize) -> String {
         end -= 1;
     }
     format!("{}\n[truncated]", &text[..end])
-}
-
-pub struct CommandOutput {
-    pub code: i32,
-    pub stdout: String,
-    pub stderr: String,
-}
-
-impl Display for CommandOutput {
-    fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
-        write!(f, "exit code: {}", self.code)?;
-        if !self.stdout.is_empty() {
-            write!(f, "\nstdout:\n{}", self.stdout)?;
-        }
-        if !self.stderr.is_empty() {
-            write!(f, "\nstderr:\n{}", self.stderr)?;
-        }
-        Ok(())
-    }
-}
-
-impl From<CommandOutput> for Output {
-    fn from(output: CommandOutput) -> Self {
-        output.to_string().into()
-    }
-}
-
-impl CommandOutput {
-    pub fn checked(self) -> Result<Self, String> {
-        if self.code == 0 {
-            Ok(self)
-        } else {
-            Err(self.to_string())
-        }
-    }
 }

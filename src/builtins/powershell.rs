@@ -1,12 +1,7 @@
-use std::process::Stdio;
-use std::time::Duration;
-
-use super::{CommandOutput, Detail, truncate};
+use super::{Detail, run_command};
 use serde::Deserialize;
-use tokio::{process::Command, time::timeout};
 use tools::{Confirm, ToolSchema};
 
-const MAX_OUTPUT_BYTES: usize = 1024 * 1024;
 const DEFAULT_TIMEOUT_SECS: u64 = 5;
 
 /// Run a `powershell` command
@@ -23,42 +18,18 @@ pub struct Powershell {
 
 impl Confirm for Powershell {
     type Ctx = ();
-    type Output = CommandOutput;
+    type Output = String;
     type Detail = Detail;
 
-    async fn run(self, _ctx: &()) -> Result<CommandOutput, String> {
-        let mut command = Command::new("powershell");
-        command
-            .arg("-NoProfile")
-            .arg("-NonInteractive")
-            .arg("-Command")
-            .arg(&self.command)
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .kill_on_drop(true);
-        if let Some(cwd) = &self.cwd {
-            command.current_dir(cwd);
-        }
-        let child = command
-            .spawn()
-            .map_err(|e| format!("could not run '{}': {e}", self.command))?;
-        let duration = Duration::from_secs(self.timeout_secs.unwrap_or(DEFAULT_TIMEOUT_SECS));
-        let output = match timeout(duration, child.wait_with_output()).await {
-            Ok(Ok(output)) => output,
-            Ok(Err(e)) => return Err(format!("could not run '{}': {e}", self.command)),
-            Err(_) => {
-                return Err(format!(
-                    "command timed out after {}s: {}",
-                    duration.as_secs(),
-                    self.command
-                ));
-            }
-        };
-        CommandOutput {
-            code: output.status.code().unwrap_or(-1),
-            stdout: truncate(&String::from_utf8_lossy(&output.stdout), MAX_OUTPUT_BYTES),
-            stderr: truncate(&String::from_utf8_lossy(&output.stderr), MAX_OUTPUT_BYTES),
-        }
-        .checked()
+    async fn run(self, _ctx: &()) -> Result<String, String> {
+        run_command(
+            "powershell",
+            &["-NoProfile", "-NonInteractive", "-Command"],
+            &self.command,
+            self.cwd.as_deref(),
+            self.timeout_secs,
+            DEFAULT_TIMEOUT_SECS,
+        )
+        .await
     }
 }

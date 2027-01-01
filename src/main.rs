@@ -11,12 +11,8 @@ mod ui;
 use std::io;
 use std::sync::Arc;
 
-#[cfg(windows)]
-use builtins::Powershell as Shell;
-#[cfg(not(windows))]
-use builtins::ShellCommand as Shell;
 use builtins::{
-    AskUser, CurrentDateTime, DeleteFile, EditFile, Fetch, ReadFile, Registry, WriteFile,
+    AskUser, CurrentDateTime, DeleteFile, EditFile, Fetch, ReadFile, Registry, Shell, WriteFile,
 };
 use chat::session;
 use client::{EffortError, LlmClient, Model};
