@@ -8,8 +8,16 @@ use tools::{Confirm, Prepared, Tool, ToolSchema};
 
 use super::Detail;
 
-fn diff(path: &str, old: &str, new: &str) -> Detail {
-    let diff = TextDiff::from_lines(old, new)
+const MAX_LINE_CHARS: usize = 2000;
+const MAX_LINES: usize = 2000;
+const MAX_BYTES: usize = 1024 * 1024;
+
+fn as_text<'a>(bytes: &'a [u8], path: &str, action: &str) -> Result<&'a str, String> {
+    std::str::from_utf8(bytes).map_err(|e| format!("could not {action} '{path}': {e}"))
+}
+
+fn diff(path: &str, before: &str, after: &str) -> Detail {
+    let diff = TextDiff::from_lines(before, after)
         .unified_diff()
         .header(path, path)
         .to_string();
@@ -20,7 +28,7 @@ fn diff(path: &str, old: &str, new: &str) -> Detail {
     }
 }
 
-async fn snapshot(path: &str) -> Result<Option<Vec<u8>>, String> {
+async fn read_bytes(path: &str) -> Result<Option<Vec<u8>>, String> {
     match tokio::fs::read(path).await {
         Ok(bytes) => Ok(Some(bytes)),
         Err(e) if e.kind() == ErrorKind::NotFound => Ok(None),
@@ -28,8 +36,8 @@ async fn snapshot(path: &str) -> Result<Option<Vec<u8>>, String> {
     }
 }
 
-async fn guard(path: &str, expected: Option<&[u8]>, verb: &str) -> Result<(), String> {
-    if snapshot(path).await?.as_deref() != expected {
+async fn ensure_unchanged(path: &str, before: Option<&[u8]>, verb: &str) -> Result<(), String> {
+    if read_bytes(path).await?.as_deref() != before {
         return Err(format!(
             "could not {verb} '{path}': file changed after preview; request approval again"
         ));
@@ -37,7 +45,7 @@ async fn guard(path: &str, expected: Option<&[u8]>, verb: &str) -> Result<(), St
     Ok(())
 }
 
-async fn write(path: &str, text: &str) -> Result<(), String> {
+async fn write_text(path: &str, text: &str) -> Result<(), String> {
     if let Some(parent) = Path::new(path).parent()
         && !parent.as_os_str().is_empty()
     {
@@ -50,10 +58,10 @@ async fn write(path: &str, text: &str) -> Result<(), String> {
         .map_err(|e| format!("could not write '{path}': {e}"))
 }
 
-/// Open a file when given a full path and return a window of its lines. Lines longer than 2000 characters are truncated.
+/// Read a file when given a full path and return a window of its lines. Lines longer than 2000 characters are truncated.
 #[derive(Deserialize, ToolSchema)]
 #[tool(reason)]
-pub struct OpenFile {
+pub struct ReadFile {
     /// Full path of the file to open.
     path: String,
     /// 1-based number of the first line to return. Defaults to 1.
@@ -62,7 +70,7 @@ pub struct OpenFile {
     limit: Option<usize>,
 }
 
-impl Tool for OpenFile {
+impl Tool for ReadFile {
     type Ctx = ();
     type Output = String;
 
@@ -70,40 +78,36 @@ impl Tool for OpenFile {
         let file = tokio::fs::File::open(&self.path)
             .await
             .map_err(|e| format!("could not read '{}': {e}", self.path))?;
-        let mut reader = BufReader::new(file);
-        let mut line = String::new();
-        let mut seen = 0;
+        let mut lines = BufReader::new(file).lines();
+        let offset = self.offset.unwrap_or(1);
+        let limit = self.limit.unwrap_or(MAX_LINES);
+        let mut line_number = 0;
         let mut out = Vec::new();
-        let mut total = 0;
-        loop {
-            line.clear();
-            match reader.read_line(&mut line).await {
-                Ok(0) => break,
-                Ok(_) => {
-                    if line.contains('\0') {
-                        return Err(format!("could not read '{}': not a text file", self.path));
-                    }
-                    seen += 1;
-                    if seen < self.offset.unwrap_or(1) {
-                        continue;
-                    }
-                    if out.len() >= self.limit.unwrap_or(2000) {
-                        break;
-                    }
-                    let line = line.strip_suffix('\n').unwrap_or(&line);
-                    let line = line.strip_suffix('\r').unwrap_or(line);
-                    let mut capped: String = line.chars().take(2000).collect();
-                    if capped.len() != line.len() {
-                        capped.push('…');
-                    }
-                    if total + capped.len() > 1024 * 1024 {
-                        break;
-                    }
-                    total += capped.len();
-                    out.push(capped);
-                }
-                Err(e) => return Err(format!("could not read '{}': {e}", self.path)),
+        let mut total_bytes = 0;
+        while let Some(line) = lines
+            .next_line()
+            .await
+            .map_err(|e| format!("could not read '{}': {e}", self.path))?
+        {
+            if line.contains('\0') {
+                return Err(format!("could not read '{}': not a text file", self.path));
             }
+            line_number += 1;
+            if line_number < offset {
+                continue;
+            }
+            if out.len() >= limit {
+                break;
+            }
+            let mut capped: String = line.chars().take(MAX_LINE_CHARS).collect();
+            if capped.len() != line.len() {
+                capped.push('…');
+            }
+            if total_bytes + capped.len() > MAX_BYTES {
+                break;
+            }
+            total_bytes += capped.len();
+            out.push(capped);
         }
         Ok(out.join("\n"))
     }
@@ -126,18 +130,17 @@ impl Prepared for WriteFile {
     type Prepared = Option<Vec<u8>>;
 
     async fn prepare(&self, _ctx: &()) -> Result<(Detail, Self::Prepared), String> {
-        let expected = snapshot(&self.path).await?;
-        let old = match &expected {
-            Some(bytes) => std::str::from_utf8(bytes)
-                .map_err(|e| format!("could not preview '{}': {e}", self.path))?,
+        let before = read_bytes(&self.path).await?;
+        let before_text = match &before {
+            Some(bytes) => as_text(bytes, &self.path, "preview")?,
             None => "",
         };
-        Ok((diff(&self.path, old, &self.content), expected))
+        Ok((diff(&self.path, before_text, &self.content), before))
     }
 
-    async fn run(self, expected: Self::Prepared, _ctx: &()) -> Result<String, String> {
-        guard(&self.path, expected.as_deref(), "write").await?;
-        write(&self.path, &self.content).await?;
+    async fn run(self, before: Self::Prepared, _ctx: &()) -> Result<String, String> {
+        ensure_unchanged(&self.path, before.as_deref(), "write").await?;
+        write_text(&self.path, &self.content).await?;
         Ok(format!(
             "wrote {} bytes to '{}'",
             self.content.len(),
@@ -158,6 +161,51 @@ pub struct EditFile {
     new_string: String,
 }
 
+impl Prepared for EditFile {
+    type Ctx = ();
+    type Output = String;
+    type Detail = Detail;
+    type Prepared = (Vec<u8>, String);
+
+    async fn prepare(&self, _ctx: &()) -> Result<(Detail, Self::Prepared), String> {
+        let before = read_bytes(&self.path)
+            .await?
+            .ok_or_else(|| format!("could not edit '{}': file does not exist", self.path))?;
+        let before_text = as_text(&before, &self.path, "edit")?;
+        let after = self.apply(before_text)?;
+        Ok((diff(&self.path, before_text, &after), (before, after)))
+    }
+
+    async fn run(self, prepared: Self::Prepared, _ctx: &()) -> Result<String, String> {
+        let (before, after) = prepared;
+        ensure_unchanged(&self.path, Some(&before), "edit").await?;
+        write_text(&self.path, &after).await?;
+        Ok(format!("edited '{}'", self.path))
+    }
+}
+
+impl EditFile {
+    fn apply(&self, before: &str) -> Result<String, String> {
+        if self.old_string.is_empty() {
+            return Err(format!(
+                "could not edit '{}': old_string is empty",
+                self.path
+            ));
+        }
+        match before.matches(&self.old_string).count() {
+            0 => Err(format!(
+                "could not edit '{}': old_string not found",
+                self.path
+            )),
+            1 => Ok(before.replacen(&self.old_string, &self.new_string, 1)),
+            n => Err(format!(
+                "could not edit '{}': old_string matches {n} times; include more surrounding text so it matches once",
+                self.path
+            )),
+        }
+    }
+}
+
 /// Delete a file. Fails if the path is a directory or does not exist.
 #[derive(Deserialize, ToolSchema)]
 #[tool(reason)]
@@ -176,53 +224,5 @@ impl Confirm for DeleteFile {
             .await
             .map_err(|e| format!("could not delete '{}': {e}", self.path))?;
         Ok(format!("deleted '{}'", self.path))
-    }
-}
-
-impl Prepared for EditFile {
-    type Ctx = ();
-    type Output = String;
-    type Detail = Detail;
-    type Prepared = Vec<u8>;
-
-    async fn prepare(&self, _ctx: &()) -> Result<(Detail, Self::Prepared), String> {
-        let expected = snapshot(&self.path)
-            .await?
-            .ok_or_else(|| format!("could not edit '{}': file does not exist", self.path))?;
-        let old = std::str::from_utf8(&expected)
-            .map_err(|e| format!("could not edit '{}': {e}", self.path))?;
-        let new = self.edited(old)?;
-        Ok((diff(&self.path, old, &new), expected))
-    }
-
-    async fn run(self, expected: Self::Prepared, _ctx: &()) -> Result<String, String> {
-        guard(&self.path, Some(&expected), "edit").await?;
-        let old = std::str::from_utf8(&expected)
-            .map_err(|e| format!("could not edit '{}': {e}", self.path))?;
-        let new = self.edited(old)?;
-        write(&self.path, &new).await?;
-        Ok(format!("edited '{}'", self.path))
-    }
-}
-
-impl EditFile {
-    fn edited(&self, old: &str) -> Result<String, String> {
-        if self.old_string.is_empty() {
-            return Err(format!(
-                "could not edit '{}': old_string is empty",
-                self.path
-            ));
-        }
-        match old.matches(&self.old_string).count() {
-            0 => Err(format!(
-                "could not edit '{}': old_string not found",
-                self.path
-            )),
-            1 => Ok(old.replacen(&self.old_string, &self.new_string, 1)),
-            n => Err(format!(
-                "could not edit '{}': old_string matches {n} times; include more surrounding text so it matches once",
-                self.path
-            )),
-        }
     }
 }

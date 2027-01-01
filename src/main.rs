@@ -16,7 +16,7 @@ use builtins::Powershell as Shell;
 #[cfg(not(windows))]
 use builtins::ShellCommand as Shell;
 use builtins::{
-    AskUser, CurrentDateTime, DeleteFile, EditFile, Fetch, OpenFile, Registry, WriteFile,
+    AskUser, CurrentDateTime, DeleteFile, EditFile, Fetch, ReadFile, Registry, WriteFile,
 };
 use chat::session;
 use client::{EffortError, LlmClient, Model};
@@ -83,7 +83,7 @@ impl App {
         let llm = LlmClient::from_env();
         let tools = Arc::new(
             Registry::new()
-                .add::<OpenFile>()
+                .add::<ReadFile>()
                 .prepared::<EditFile>()
                 .prepared::<WriteFile>()
                 .confirm::<DeleteFile>()

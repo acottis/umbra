@@ -14,7 +14,7 @@ use tools::Output;
 pub use ask::AskUser;
 pub use datetime::CurrentDateTime;
 pub use fetch::Fetch;
-pub use file::{DeleteFile, EditFile, OpenFile, WriteFile};
+pub use file::{DeleteFile, EditFile, ReadFile, WriteFile};
 #[cfg(windows)]
 pub use powershell::Powershell;
 #[cfg(not(windows))]
