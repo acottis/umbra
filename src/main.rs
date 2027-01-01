@@ -210,7 +210,6 @@ impl App {
             Command::Quit => self.running = false,
             Command::Close => self.close_active(),
             Command::Clear => self.active_tab().clear(),
-            Command::Plan => self.active_tab().toggle_plan(),
             Command::Skills => self.active_tab().list_skills(),
             Command::ActivateSkill(Some(name)) => self.active_tab().activate_skill(&name),
             Command::ActivateSkill(None) => self

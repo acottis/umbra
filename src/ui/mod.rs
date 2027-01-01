@@ -21,7 +21,22 @@ use crate::tab::Tab;
 use ratatui::{
     Frame,
     layout::{Constraint, Layout, Rect},
+    style::{Color, Style},
+    text::{Line, Span},
+    widgets::Block,
 };
+
+fn bordered_yellow() -> Block<'static> {
+    Block::bordered().border_style(Style::default().fg(Color::Yellow))
+}
+
+fn status_title(mode: &str, color: Color, model: &str, effort: &str) -> Line<'static> {
+    Line::from(vec![
+        Span::styled(format!(" {mode} "), Style::default().fg(color)),
+        Span::raw(format!("· {model} · {effort} ")),
+    ])
+    .right_aligned()
+}
 
 pub fn draw(
     frame: &mut Frame,
@@ -39,6 +54,10 @@ pub fn draw(
         rewind: tab.rewind,
         highlighter,
     };
+    let mode = tab.chat.tools.label();
+    let color = tab.chat.tools.color();
+    let model = tab.model.name();
+    let effort = tab.model.effort_label();
     let input = InputBox {
         text: tab.input.text(),
         cursor: tab.input.cursor(),
@@ -46,13 +65,14 @@ pub fn draw(
         quit_pending,
         rewind: tab.rewind,
         has_selection: tab.view.has_selection(),
-        mode: tab.chat.tools.label(),
-        model: tab.model.name(),
-        effort: tab.model.effort_label(),
+        mode,
+        color,
+        model,
+        effort,
     };
     let inner = frame.area();
     let terminal_height = inner.height.max(3);
-    let approval = ApprovalBar::new(&tab.turn.approval, highlighter);
+    let approval = ApprovalBar::new(&tab.turn.approval, highlighter, mode, color, model, effort);
     let input_height = if let Some(approval) = &approval {
         approval.height(inner.width.saturating_sub(2), terminal_height)
     } else {

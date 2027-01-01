@@ -3,6 +3,7 @@ use crate::ui::chip_lines;
 use ratatui::{
     buffer::Buffer,
     layout::{Position, Rect},
+    style::Color,
     text::Line,
     widgets::{Block, Paragraph, StatefulWidget, Widget},
 };
@@ -18,6 +19,7 @@ pub struct InputBox<'a> {
     pub rewind: Option<usize>,
     pub has_selection: bool,
     pub mode: &'a str,
+    pub color: Color,
     pub model: &'a str,
     pub effort: &'a str,
 }
@@ -34,23 +36,17 @@ impl InputBox<'_> {
         (rows + chips + INPUT_BORDER_ROWS).min(max_height)
     }
 
-    fn block(&self) -> Block<'_> {
+    fn block(&self) -> Block<'static> {
         let block = if self.quit_pending {
-            Block::bordered().title(" (press ctrl+c again to quit) ")
+            super::bordered_yellow().title(" (press ctrl+c again to quit) ")
         } else if self.has_selection {
-            Block::bordered().title(" (y or right-click: copy, esc: clear) ")
+            super::bordered_yellow().title(" (y or right-click: copy, esc: clear) ")
         } else if self.rewind.is_some() {
-            Block::bordered().title(" (rewound — Enter to overwrite, Esc to cancel) ")
+            super::bordered_yellow().title(" (rewound — Enter to overwrite, Esc to cancel) ")
         } else {
-            Block::bordered()
+            super::bordered_yellow()
         };
-        block.title_top(
-            Line::from(format!(
-                " {} · {} · {} ",
-                self.mode, self.model, self.effort
-            ))
-            .right_aligned(),
-        )
+        block.title_top(super::status_title(self.mode, self.color, self.model, self.effort))
     }
 }
 

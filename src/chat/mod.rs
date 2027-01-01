@@ -7,7 +7,7 @@ use serde::{Deserialize, Serialize};
 
 use tools::{Output, Reason};
 
-pub use mode::Tools;
+use mode::Tools;
 
 #[derive(Clone, Copy, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]

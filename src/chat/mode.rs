@@ -1,3 +1,5 @@
+use ratatui::style::Color;
+
 #[derive(Clone, Copy, Default, PartialEq)]
 enum Mode {
     Agent,
@@ -9,25 +11,15 @@ enum Mode {
 #[derive(Default)]
 pub struct Tools {
     mode: Mode,
-    previous: Mode,
 }
 
 impl Tools {
     pub fn toggle(&mut self) {
         self.mode = match self.mode {
-            Mode::Agent => Mode::Ask,
+            Mode::Agent => Mode::Plan,
             Mode::Ask => Mode::Agent,
-            Mode::Plan => self.previous,
+            Mode::Plan => Mode::Ask,
         };
-    }
-
-    pub fn toggle_plan(&mut self) {
-        if self.mode == Mode::Plan {
-            self.mode = self.previous;
-        } else {
-            self.previous = self.mode;
-            self.mode = Mode::Plan;
-        }
     }
 
     pub fn label(&self) -> &'static str {
@@ -35,6 +27,14 @@ impl Tools {
             Mode::Agent => "agent",
             Mode::Ask => "ask",
             Mode::Plan => "plan",
+        }
+    }
+
+    pub fn color(&self) -> Color {
+        match self.mode {
+            Mode::Agent => Color::Green,
+            Mode::Ask => Color::DarkGray,
+            Mode::Plan => Color::Magenta,
         }
     }
 

@@ -7,7 +7,7 @@ use ratatui::{
     layout::Rect,
     style::{Color, Style, Stylize},
     text::{Line, Span},
-    widgets::{Block, Paragraph, Widget, Wrap},
+    widgets::{Paragraph, Widget, Wrap},
 };
 
 const ARGUMENTS_LIMIT: usize = 2000;
@@ -23,10 +23,18 @@ fn bold_if(on: bool) -> Style {
 pub struct ApprovalBar {
     paragraph: Paragraph<'static>,
     title: &'static str,
+    status: Line<'static>,
 }
 
 impl ApprovalBar {
-    pub fn new(approval: &Approval, highlighter: &Highlighter) -> Option<Self> {
+    pub fn new(
+        approval: &Approval,
+        highlighter: &Highlighter,
+        mode: &str,
+        color: Color,
+        model: &str,
+        effort: &str,
+    ) -> Option<Self> {
         if !approval.is_waiting() {
             return None;
         }
@@ -42,6 +50,7 @@ impl ApprovalBar {
         Some(Self {
             paragraph: Self::paragraph(approval, highlighter),
             title,
+            status: super::status_title(mode, color, model, effort),
         })
     }
 
@@ -133,7 +142,7 @@ impl ApprovalBar {
 impl Widget for ApprovalBar {
     fn render(self, area: Rect, buf: &mut Buffer) {
         self.paragraph
-            .block(Block::bordered().title(self.title))
+            .block(super::bordered_yellow().title(self.title).title_top(self.status))
             .render(area, buf);
     }
 }
