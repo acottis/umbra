@@ -74,7 +74,11 @@ pub fn draw(
     quit_pending: bool,
     highlighter: &Highlighter,
 ) -> Rect {
-    let context = tab.turn.context_used().zip(tab.model.context_window());
+    let context = ContextUsage {
+        current: tab.turn.context_used(),
+        max: tab.model.context_window(),
+        usage: tab.turn.usage(),
+    };
     let conversation = Conversation {
         messages: tab.chat.messages(),
         rewind: tab.rewind,
@@ -127,8 +131,6 @@ pub fn draw(
             frame.set_cursor_position(position);
         }
     }
-    if let Some((current, max)) = context {
-        frame.render_widget(&ContextUsage { current, max }, input_area);
-    }
+    frame.render_widget(&context, input_area);
     tab_area
 }

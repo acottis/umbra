@@ -81,6 +81,12 @@ fn message_lines(
     highlighter: &Highlighter,
     state: &mut MarkdownState,
 ) -> Vec<Line<'static>> {
+    if let Message::ToolOutput(out) = msg
+        && out.name == "read_file"
+        && !out.is_error()
+    {
+        return Vec::new();
+    }
     let plain = Style::default();
     let dim = dim();
     let tool = magenta_bold();

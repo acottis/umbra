@@ -8,7 +8,7 @@ use tokio::task::JoinSet;
 
 use crate::builtins::{Detail, Registry, Step, StepFuture};
 use crate::chat::{Chat, Outcome, ToolCall, ToolOutput};
-use crate::client::{LlmClient, Model, StreamEvent};
+use crate::client::{LlmClient, Model, StreamEvent, Usage};
 use crate::event::AppEvent;
 pub use approval::Approval;
 use approval::Job;
@@ -37,6 +37,7 @@ pub struct Turn {
     tx: UnboundedSender<AppEvent>,
     tools: Arc<Registry>,
     context_used: Option<u32>,
+    totals: Usage,
 }
 
 impl Turn {
@@ -52,6 +53,7 @@ impl Turn {
             tx,
             tools,
             context_used: None,
+            totals: Usage::default(),
         }
     }
 
@@ -69,6 +71,15 @@ impl Turn {
     }
 
     pub fn clear_context_used(&mut self) {
+        self.context_used = None;
+    }
+
+    pub fn usage(&self) -> Usage {
+        self.totals
+    }
+
+    pub fn clear_usage(&mut self) {
+        self.totals = Usage::default();
         self.context_used = None;
     }
 
@@ -149,7 +160,10 @@ impl Turn {
             return;
         }
         match event {
-            TurnEvent::Stream(StreamEvent::Usage(tokens)) => self.context_used = Some(tokens),
+            TurnEvent::Stream(StreamEvent::Usage(usage)) => {
+                self.context_used = Some(usage.input_tokens);
+                self.totals.add(usage);
+            }
             TurnEvent::Stream(StreamEvent::Delta(text)) => chat.append_delta(&text),
             TurnEvent::Stream(StreamEvent::ReasoningDelta { item_id, text }) => {
                 chat.append_thinking(&item_id, &text)

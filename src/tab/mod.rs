@@ -195,6 +195,7 @@ impl Tab {
 
     pub fn clear(&mut self) {
         self.cancel();
+        self.turn.clear_usage();
         self.chat.clear();
         self.pending_images.clear();
         self.rewind = None;

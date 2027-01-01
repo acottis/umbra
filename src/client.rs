@@ -348,9 +348,52 @@ struct Completed {
     usage: Option<Usage>,
 }
 
-#[derive(Deserialize)]
-struct Usage {
-    input_tokens: u32,
+#[derive(Clone, Copy, Default, Deserialize)]
+pub struct Usage {
+    #[serde(default)]
+    pub input_tokens: u32,
+    #[serde(default)]
+    pub output_tokens: u32,
+    #[serde(default)]
+    pub total_tokens: u32,
+    #[serde(default)]
+    pub input_tokens_details: InputDetails,
+    #[serde(default)]
+    pub output_tokens_details: OutputDetails,
+}
+
+#[derive(Clone, Copy, Default, Deserialize)]
+pub struct InputDetails {
+    #[serde(default)]
+    pub cached_tokens: u32,
+}
+
+#[derive(Clone, Copy, Default, Deserialize)]
+pub struct OutputDetails {
+    #[serde(default)]
+    pub reasoning_tokens: u32,
+}
+
+impl Usage {
+    pub fn total(self) -> u32 {
+        self.total_tokens.max(self.input_tokens + self.output_tokens)
+    }
+
+    pub fn reasoning_tokens(self) -> u32 {
+        self.output_tokens_details.reasoning_tokens
+    }
+
+    pub fn cached_tokens(self) -> u32 {
+        self.input_tokens_details.cached_tokens
+    }
+
+    pub fn add(&mut self, other: Usage) {
+        self.input_tokens += other.input_tokens;
+        self.output_tokens += other.output_tokens;
+        self.total_tokens += other.total_tokens;
+        self.input_tokens_details.cached_tokens += other.cached_tokens();
+        self.output_tokens_details.reasoning_tokens += other.reasoning_tokens();
+    }
 }
 
 #[derive(Deserialize)]
@@ -375,7 +418,7 @@ fn on_event(event: Event, emit: &impl Fn(StreamEvent)) -> Result<(), String> {
         } => emit(StreamEvent::ToolCall(call)),
         Event::Completed { response } => {
             if let Some(usage) = response.usage {
-                emit(StreamEvent::Usage(usage.input_tokens));
+                emit(StreamEvent::Usage(usage));
             }
         }
         Event::Failed { response } => {
@@ -394,7 +437,7 @@ pub enum StreamEvent {
     Delta(String),
     ReasoningDelta { item_id: String, text: String },
     ToolCall(ToolCall),
-    Usage(u32),
+    Usage(Usage),
 }
 
 fn provider_tool(spec: &Spec) -> Value {
