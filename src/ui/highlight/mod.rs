@@ -1,20 +1,23 @@
 mod mocha;
 
+use std::path::Path;
+
 use ratatui::{
     style::{Color, Modifier, Style},
     text::{Line, Span},
 };
 use syntect::{
-    easy::HighlightLines,
     highlighting::{FontStyle, HighlightIterator, HighlightState, Highlighter as Styler, Theme},
     parsing::{ParseState, ScopeStack, SyntaxReference, SyntaxSet},
     util::LinesWithEndings,
 };
 
+pub type CodeState = (ParseState, HighlightState);
+
 #[derive(Clone)]
 pub struct MarkdownState {
-    markdown: (ParseState, HighlightState),
-    code: Option<(ParseState, HighlightState)>,
+    markdown: CodeState,
+    code: Option<CodeState>,
     fenced: bool,
 }
 
@@ -32,29 +35,15 @@ impl Highlighter {
     }
 
     pub fn json_spans(&self, text: &str) -> Vec<Span<'static>> {
-        let syntax = self
-            .syntaxes
-            .find_syntax_by_extension("json")
-            .unwrap_or_else(|| self.syntaxes.find_syntax_plain_text());
-        let mut state = HighlightLines::new(syntax, &self.theme);
+        let mut state = self.extension_state("json");
         LinesWithEndings::from(text)
-            .flat_map(|row| match state.highlight_line(row, &self.syntaxes) {
-                Ok(ranges) => ranges
-                    .into_iter()
-                    .map(|(style, piece)| Span::styled(piece.to_owned(), convert(style)))
-                    .collect(),
-                Err(_) => vec![Span::raw(row.to_owned())],
-            })
+            .flat_map(|row| self.code_spans(&mut state, row))
             .collect()
     }
 
     pub fn markdown_state(&self) -> MarkdownState {
-        let syntax = self
-            .syntaxes
-            .find_syntax_by_extension("md")
-            .unwrap_or_else(|| self.syntaxes.find_syntax_plain_text());
         MarkdownState {
-            markdown: self.syntax_state(syntax),
+            markdown: self.extension_state("md"),
             code: None,
             fenced: false,
         }
@@ -78,21 +67,11 @@ impl Highlighter {
 
     fn markdown_line(&self, state: &mut MarkdownState, row: &str) -> Line<'static> {
         let fence = row.trim_start().strip_prefix("```");
-        let (parse, highlight) = match (&mut state.code, fence) {
+        let code = match (&mut state.code, fence) {
             (Some(code), None) => code,
             _ => &mut state.markdown,
         };
-        let text = row.trim_end_matches('\n');
-        let line = match parse.parse_line(row, &self.syntaxes) {
-            Ok(ops) => Line::from(
-                HighlightIterator::new(highlight, &ops, row, &Styler::new(&self.theme))
-                    .map(|(style, piece)| (style, piece.trim_end_matches('\n')))
-                    .filter(|(_, piece)| !piece.is_empty())
-                    .map(|(style, piece)| Span::styled(piece.to_owned(), convert(style)))
-                    .collect::<Vec<_>>(),
-            ),
-            Err(_) => Line::raw(text.to_owned()),
-        };
+        let line = Line::from(self.code_spans(code, row));
         if let Some(info) = fence {
             state.fenced = !state.fenced;
             state.code = self
@@ -104,7 +83,34 @@ impl Highlighter {
         line
     }
 
-    fn syntax_state(&self, syntax: &SyntaxReference) -> (ParseState, HighlightState) {
+    pub fn code_state(&self, path: &str) -> CodeState {
+        let extension = Path::new(path)
+            .extension()
+            .and_then(|extension| extension.to_str())
+            .unwrap_or_default();
+        self.extension_state(extension)
+    }
+
+    fn extension_state(&self, extension: &str) -> CodeState {
+        let syntax = self
+            .syntaxes
+            .find_syntax_by_extension(extension)
+            .unwrap_or_else(|| self.syntaxes.find_syntax_plain_text());
+        self.syntax_state(syntax)
+    }
+
+    pub fn code_spans(&self, (parse, highlight): &mut CodeState, row: &str) -> Vec<Span<'static>> {
+        match parse.parse_line(row, &self.syntaxes) {
+            Ok(ops) => HighlightIterator::new(highlight, &ops, row, &Styler::new(&self.theme))
+                .map(|(style, piece)| (style, piece.trim_end_matches('\n')))
+                .filter(|(_, piece)| !piece.is_empty())
+                .map(|(style, piece)| Span::styled(piece.to_owned(), convert(style)))
+                .collect(),
+            Err(_) => vec![Span::raw(row.trim_end_matches('\n').to_owned())],
+        }
+    }
+
+    fn syntax_state(&self, syntax: &SyntaxReference) -> CodeState {
         (
             ParseState::new(syntax),
             HighlightState::new(&Styler::new(&self.theme), ScopeStack::new()),

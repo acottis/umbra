@@ -2,6 +2,7 @@ mod approval;
 mod chips;
 mod context;
 mod conversation;
+mod diff;
 mod highlight;
 mod input;
 mod popup;
@@ -53,9 +54,7 @@ pub fn draw(
     let terminal_height = inner.height.max(3);
     let awaiting = tab.turn.awaiting_approval();
     let approval = ApprovalBar {
-        calls: tab.turn.approval_pending(),
-        selected: tab.turn.approval_selected(),
-        comment: &tab.comment,
+        approval: &tab.turn.approval,
         highlighter,
     };
     let input_height = if awaiting {

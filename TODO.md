@@ -1,5 +1,6 @@
 # TODO
 - Send PDF to vision
 - Permissions system
-- Tool to ask user with multi choice
+- Add reason for toolcall from llm? To summarise
+- LSP
 

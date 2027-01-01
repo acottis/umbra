@@ -1,5 +1,6 @@
+use crate::builtins::Detail;
 use crate::chat::ToolCall;
-use crate::tab::Comment;
+use crate::turn::Approval;
 use crate::ui::Highlighter;
 use ratatui::{
     buffer::Buffer,
@@ -11,10 +12,16 @@ use ratatui::{
 
 const ARGUMENTS_LIMIT: usize = 2000;
 
+fn bold_if(on: bool) -> Style {
+    if on {
+        Style::default().bold()
+    } else {
+        Style::default()
+    }
+}
+
 pub struct ApprovalBar<'a> {
-    pub calls: &'a [ToolCall],
-    pub selected: usize,
-    pub comment: &'a Comment,
+    pub approval: &'a Approval,
     pub highlighter: &'a Highlighter,
 }
 
@@ -25,63 +32,90 @@ impl ApprovalBar<'_> {
     }
 
     fn paragraph(&self) -> Paragraph<'static> {
-        let mut lines: Vec<Line> = self
-            .calls
-            .iter()
-            .enumerate()
-            .map(|(index, call)| self.line(index, call))
-            .collect();
-        let cursor = if self.comment.editing() { "▏" } else { "" };
-        if self.comment.editing() || !self.comment.text().is_empty() {
-            lines.push(Line::from(format!(
-                "comment: {}{cursor}",
-                self.comment.text()
-            )));
+        let mut lines = Vec::new();
+        for (index, (call, detail)) in self.approval.pending().enumerate() {
+            match detail {
+                Detail::Ask { question, options } => {
+                    lines.extend(self.question(index, question, options))
+                }
+                _ => lines.extend(self.lines(index, call)),
+            }
+        }
+        let comment = &self.approval.comment;
+        let cursor = if comment.editing() { "▏" } else { "" };
+        if comment.editing() || !comment.text().is_empty() {
+            lines.push(Line::from(format!("comment: {}{cursor}", comment.text())));
         }
         Paragraph::new(lines).wrap(Wrap { trim: true })
     }
 
-    fn line(&self, index: usize, call: &ToolCall) -> Line<'static> {
-        let selected = index == self.selected;
-        let mut spans = vec![
-            Span::styled(
-                if selected { "> " } else { "  " },
-                Style::default().fg(Color::Magenta).bold(),
-            ),
-            Span::styled(
-                format!("{} ", call.name),
-                if selected {
-                    Style::default().fg(Color::Magenta).bold()
-                } else {
-                    Style::default().fg(Color::Magenta)
-                },
-            ),
-        ];
-        let arguments = &call.arguments[..call.arguments.floor_char_boundary(ARGUMENTS_LIMIT)];
-        spans.extend(
-            self.highlighter
-                .json_spans(arguments)
-                .into_iter()
-                .map(|span| if selected { span.bold() } else { span }),
-        );
-        if arguments.len() < call.arguments.len() {
-            spans.push(Span::styled("…", Style::default().fg(Color::DarkGray)));
+    fn question(&self, index: usize, question: &str, options: &[String]) -> Vec<Line<'static>> {
+        let selected = index == self.approval.selected();
+        let marker = Style::default().fg(Color::Magenta).bold();
+        let mut lines = vec![Line::styled(question.to_string(), bold_if(selected))];
+        for (number, option) in options.iter().enumerate() {
+            let current = selected && number == self.approval.option();
+            lines.push(Line::from(vec![
+                Span::styled(if current { "> " } else { "  " }, marker),
+                Span::styled(format!("{}. ", number + 1), marker),
+                Span::styled(option.clone(), bold_if(current)),
+            ]));
         }
-        Line::from(spans)
+        lines
+    }
+
+    fn lines(&self, index: usize, call: &ToolCall) -> Vec<Line<'static>> {
+        let selected = index == self.approval.selected();
+        let marker = Span::styled(
+            if selected { "> " } else { "  " },
+            Style::default().fg(Color::Magenta).bold(),
+        );
+        let name = Span::styled(
+            format!("{} ", call.name),
+            bold_if(selected).fg(Color::Magenta),
+        );
+        let mut lines = Vec::new();
+        let (mut spans, all_arguments) = match &call.reason {
+            Some(reason) => {
+                lines.push(Line::from(vec![
+                    marker,
+                    Span::styled(reason.text.clone(), bold_if(selected)),
+                ]));
+                (vec![Span::raw("  "), name], &reason.arguments)
+            }
+            None => (vec![marker, name], &call.arguments),
+        };
+        if call.diff.is_none() {
+            let arguments = &all_arguments[..all_arguments.floor_char_boundary(ARGUMENTS_LIMIT)];
+            spans.extend(
+                self.highlighter
+                    .json_spans(arguments)
+                    .into_iter()
+                    .map(|span| if selected { span.bold() } else { span }),
+            );
+            if arguments.len() < all_arguments.len() {
+                spans.push(Span::styled("…", Style::default().fg(Color::DarkGray)));
+            }
+        }
+        lines.push(Line::from(spans));
+        lines
     }
 }
 
 impl Widget for &ApprovalBar<'_> {
     fn render(self, area: Rect, buf: &mut Buffer) {
-        if self.calls.is_empty() {
+        if !self.approval.is_waiting() {
             return;
         }
+        let title = if self.approval.comment.editing() {
+            " enter done · esc clear "
+        } else if matches!(self.approval.detail(), Some(Detail::Ask { .. })) {
+            " ↑↓ select · enter answer · 1-9 pick · tab comment · n decline · esc decline all "
+        } else {
+            " ↑↓ select · y approve · n deny · tab comment · a approve all · esc deny all "
+        };
         self.paragraph()
-            .block(Block::bordered().title(if self.comment.editing() {
-                " enter done · esc clear "
-            } else {
-                " ↑↓ select · y approve · n deny · tab comment · a approve all · esc deny all "
-            }))
+            .block(Block::bordered().title(title))
             .render(area, buf);
     }
 }

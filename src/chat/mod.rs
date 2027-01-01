@@ -5,7 +5,7 @@ use std::borrow::Cow;
 
 use serde::{Deserialize, Serialize};
 
-use tools::Output;
+use tools::{Output, Reason};
 
 use mode::Tools;
 
@@ -24,6 +24,10 @@ pub struct ToolCall {
     pub name: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub id: Option<String>,
+    #[serde(skip)]
+    pub diff: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reason: Option<Reason>,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -56,16 +60,10 @@ impl ToolOutput {
                 self.name
             )),
         };
-        match self.comment_text() {
-            Some(comment) => Cow::Owned(format!("{text} {comment}")),
+        match &self.comment {
+            Some(comment) => Cow::Owned(format!("{text}\nuser comment: {comment}")),
             None => text,
         }
-    }
-
-    pub fn comment_text(&self) -> Option<String> {
-        self.comment
-            .as_ref()
-            .map(|comment| format!("user comment: {comment}"))
     }
 }
 
@@ -180,12 +178,23 @@ impl Chat {
         self.messages.push(Message::ToolCall(call));
     }
 
+    pub fn record_diff(&mut self, call_id: &str, diff: String) {
+        for message in &mut self.messages {
+            if let Message::ToolCall(call) = message
+                && call.call_id == call_id
+            {
+                call.diff = Some(diff);
+                return;
+            }
+        }
+    }
+
     pub fn record_tool_output(&mut self, output: ToolOutput) {
         self.push(Message::ToolOutput(output));
     }
 
     pub fn append_delta(&mut self, text: &str) {
-        if !self.streaming || text.is_empty() {
+        if text.is_empty() {
             return;
         }
         if !matches!(
@@ -204,7 +213,7 @@ impl Chat {
     }
 
     pub fn append_thinking(&mut self, item_id: &str, text: &str) {
-        if !self.streaming || text.is_empty() {
+        if text.is_empty() {
             return;
         }
         if !matches!(
@@ -222,9 +231,6 @@ impl Chat {
     }
 
     pub fn set_error(&mut self, text: &str) {
-        if !self.streaming {
-            return;
-        }
         if self.has_streaming_tail() {
             self.messages.pop();
         }

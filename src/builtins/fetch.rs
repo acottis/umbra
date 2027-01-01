@@ -1,7 +1,7 @@
 use std::fmt::{self, Display, Formatter};
 use std::time::Duration;
 
-use super::truncate;
+use super::{Detail, truncate};
 use base64::{Engine as _, engine::general_purpose::STANDARD};
 use ego_tree::iter::Edge;
 use readabilityrs::Readability;
@@ -11,7 +11,7 @@ use reqwest::{
 };
 use scraper::{ElementRef, Html, Node};
 use serde::Deserialize;
-use tools::{IntoOutput, Part, Schema, Tool};
+use tools::{Confirm, Output, Part, ToolSchema};
 
 const MAX_BYTES: usize = 15 * 1024 * 1024;
 const MAX_TEXT_BYTES: usize = 500 * 1024;
@@ -25,8 +25,8 @@ const MAX_TEXT_BYTES: usize = 500 * 1024;
 /// - For web search results as plain HTML, start at https://lite.duckduckgo.com/lite/?q=<query>.
 ///
 /// Fails on non-success status codes and content types that are neither text nor images.
-#[derive(Deserialize, Schema)]
-#[tool(approval)]
+#[derive(Deserialize, ToolSchema)]
+#[tool(reason)]
 pub struct Fetch {
     /// URL to fetch.
     url: String,
@@ -50,19 +50,21 @@ impl Display for Fetched {
     }
 }
 
-impl IntoOutput for Fetched {
-    fn parts(self) -> Vec<Part> {
-        let text = Part::Text(self.to_string());
-        match self {
-            Self::Text(_) => vec![text],
-            Self::Image { data_url, .. } => vec![text, Part::Image(data_url)],
-        }
+impl From<Fetched> for Output {
+    fn from(fetched: Fetched) -> Self {
+        let text = Part::Text(fetched.to_string());
+        let parts = match fetched {
+            Fetched::Text(_) => vec![text],
+            Fetched::Image { data_url, .. } => vec![text, Part::Image(data_url)],
+        };
+        Self { parts }
     }
 }
 
-impl Tool for Fetch {
+impl Confirm for Fetch {
     type Ctx = Client;
     type Output = Fetched;
+    type Detail = Detail;
 
     async fn run(self, http: &Client) -> Result<Fetched, String> {
         let response = self.request(http).await?;

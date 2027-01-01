@@ -1,5 +1,6 @@
 use std::time::Duration;
 
+use crate::builtins::ToolSpec;
 use crate::chat::{ChatMessage, Message, Outcome, ToolCall, ToolOutput};
 use crate::paths::home_dir;
 use serde::Deserialize;
@@ -131,7 +132,7 @@ impl LlmClient {
         &self,
         model: &Model,
         messages: &[Message],
-        tools: &[tools::Spec],
+        tools: &[ToolSpec],
         instruction: &str,
         emit: F,
     ) -> impl Future<Output = Result<(), String>> + Send + use<F>
@@ -396,7 +397,7 @@ pub enum StreamEvent {
     Usage(u32),
 }
 
-fn provider_tool(spec: &tools::Spec) -> Value {
+fn provider_tool(spec: &ToolSpec) -> Value {
     json!({
         "type": "function",
         "name": spec.name,
@@ -441,8 +442,8 @@ fn tool_output(out: &ToolOutput) -> Value {
                     Part::Image(url) => image_part(url),
                 })
                 .collect();
-            if let Some(comment) = out.comment_text() {
-                parts.push(text_part(&comment));
+            if let Some(comment) = &out.comment {
+                parts.push(text_part(&format!("user comment: {comment}")));
             }
             json!(parts)
         }
@@ -467,6 +468,7 @@ fn input_item(m: &Message) -> Option<Value> {
         Message::ToolCall(call) => {
             let mut item = json!(call);
             item["type"] = json!("function_call");
+            item["reason"].take();
             item
         }
         Message::ToolOutput(out) => json!({

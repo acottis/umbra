@@ -1,11 +1,52 @@
+use std::io::ErrorKind;
 use std::path::Path;
 
 use serde::Deserialize;
+use similar::TextDiff;
 use tokio::io::{AsyncBufReadExt, BufReader};
-use tools::{Schema, Tool};
+use tokio::sync::Mutex;
+use tools::{Confirm, Tool, ToolSchema};
+
+use super::Detail;
+
+fn diff(path: &str, old: &str, new: &str) -> Detail {
+    let diff = TextDiff::from_lines(old, new)
+        .unified_diff()
+        .header(path, path)
+        .to_string();
+    if diff.is_empty() {
+        Detail::None
+    } else {
+        Detail::Diff(diff)
+    }
+}
+
+static WRITES: Mutex<()> = Mutex::const_new(());
+
+async fn read(path: &str) -> Result<Option<String>, String> {
+    match tokio::fs::read_to_string(path).await {
+        Ok(text) => Ok(Some(text)),
+        Err(e) if e.kind() == ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(format!("could not read '{path}': {e}")),
+    }
+}
+
+async fn write(path: &str, text: &str) -> Result<(), String> {
+    if let Some(parent) = Path::new(path).parent()
+        && !parent.as_os_str().is_empty()
+    {
+        tokio::fs::create_dir_all(parent)
+            .await
+            .map_err(|e| format!("could not write '{path}': {e}"))?;
+    }
+    tokio::fs::write(path, text)
+        .await
+        .map_err(|e| format!("could not write '{path}': {e}"))
+}
 
 /// Open a file when given a full path and return a window of its lines. Lines longer than 2000 characters are truncated.
-#[derive(Deserialize, Schema)]
+#[derive(Deserialize, ToolSchema)]
+#[tool(reason)]
 pub struct OpenFile {
     /// Full path of the file to open.
     path: String,
@@ -63,8 +104,8 @@ impl Tool for OpenFile {
 }
 
 /// Create a file, or replace the whole contents of an existing one. Missing parent directories are created.
-#[derive(Deserialize, Schema)]
-#[tool(approval)]
+#[derive(Deserialize, ToolSchema)]
+#[tool(reason)]
 pub struct WriteFile {
     /// Full path of the file to write.
     path: String,
@@ -72,21 +113,19 @@ pub struct WriteFile {
     content: String,
 }
 
-impl Tool for WriteFile {
+impl Confirm for WriteFile {
     type Ctx = ();
     type Output = String;
+    type Detail = Detail;
+
+    async fn preview(&self, _ctx: &()) -> Result<Detail, String> {
+        let old = read(&self.path).await?.unwrap_or_default();
+        Ok(diff(&self.path, &old, &self.content))
+    }
 
     async fn run(self, _ctx: &()) -> Result<String, String> {
-        if let Some(parent) = Path::new(&self.path).parent()
-            && !parent.as_os_str().is_empty()
-        {
-            tokio::fs::create_dir_all(parent)
-                .await
-                .map_err(|e| format!("could not write '{}': {e}", self.path))?;
-        }
-        tokio::fs::write(&self.path, &self.content)
-            .await
-            .map_err(|e| format!("could not write '{}': {e}", self.path))?;
+        let _writing = WRITES.lock().await;
+        write(&self.path, &self.content).await?;
         Ok(format!(
             "wrote {} bytes to '{}'",
             self.content.len(),
@@ -96,8 +135,8 @@ impl Tool for WriteFile {
 }
 
 /// Replace one exact occurrence of old_string with new_string in an existing file. Fails unless old_string matches exactly once.
-#[derive(Deserialize, Schema)]
-#[tool(approval)]
+#[derive(Deserialize, ToolSchema)]
+#[tool(reason)]
 pub struct EditFile {
     /// Full path of the file to edit.
     path: String,
@@ -108,16 +147,17 @@ pub struct EditFile {
 }
 
 /// Delete a file. Fails if the path is a directory or does not exist.
-#[derive(Deserialize, Schema)]
-#[tool(approval)]
+#[derive(Deserialize, ToolSchema)]
+#[tool(reason)]
 pub struct DeleteFile {
     /// Full path of the file to delete.
     path: String,
 }
 
-impl Tool for DeleteFile {
+impl Confirm for DeleteFile {
     type Ctx = ();
     type Output = String;
+    type Detail = Detail;
 
     async fn run(self, _ctx: &()) -> Result<String, String> {
         tokio::fs::remove_file(&self.path)
@@ -127,11 +167,26 @@ impl Tool for DeleteFile {
     }
 }
 
-impl Tool for EditFile {
+impl Confirm for EditFile {
     type Ctx = ();
     type Output = String;
+    type Detail = Detail;
+
+    async fn preview(&self, _ctx: &()) -> Result<Detail, String> {
+        let (old, new) = self.edited().await?;
+        Ok(diff(&self.path, &old, &new))
+    }
 
     async fn run(self, _ctx: &()) -> Result<String, String> {
+        let _writing = WRITES.lock().await;
+        let (_, new) = self.edited().await?;
+        write(&self.path, &new).await?;
+        Ok(format!("edited '{}'", self.path))
+    }
+}
+
+impl EditFile {
+    async fn edited(&self) -> Result<(String, String), String> {
         if self.old_string.is_empty() {
             return Err(format!(
                 "could not edit '{}': old_string is empty",
@@ -147,13 +202,8 @@ impl Tool for EditFile {
                 self.path
             )),
             1 => {
-                tokio::fs::write(
-                    &self.path,
-                    text.replacen(&self.old_string, &self.new_string, 1),
-                )
-                .await
-                .map_err(|e| format!("could not edit '{}': {e}", self.path))?;
-                Ok(format!("edited '{}'", self.path))
+                let edited = text.replacen(&self.old_string, &self.new_string, 1);
+                Ok((text, edited))
             }
             n => Err(format!(
                 "could not edit '{}': old_string matches {n} times; include more surrounding text so it matches once",

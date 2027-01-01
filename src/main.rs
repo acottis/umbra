@@ -15,7 +15,10 @@ use std::sync::Arc;
 use builtins::Powershell as Shell;
 #[cfg(not(windows))]
 use builtins::ShellCommand as Shell;
-use builtins::{CurrentDateTime, DeleteFile, EditFile, Fetch, OpenFile, WriteFile, http_client};
+use builtins::{
+    AskUser, CurrentDateTime, DeleteFile, EditFile, Fetch, OpenFile, Registry, WriteFile,
+    http_client,
+};
 use chat::session;
 use client::{EffortError, LlmClient, Model};
 use crossterm::event::{
@@ -68,7 +71,7 @@ struct App {
     registry: Arc<SkillRegistry>,
     events: Events,
     llm: LlmClient,
-    tools: tools::Registry,
+    tools: Arc<Registry>,
     sessions: Vec<String>,
     quit_pending: bool,
     running: bool,
@@ -79,26 +82,31 @@ impl App {
         let registry = Arc::new(SkillRegistry::discover());
         let events = Events::new();
         let llm = LlmClient::from_env();
+        let tools = Arc::new(
+            Registry::new()
+                .add::<OpenFile>()
+                .confirm::<EditFile>()
+                .confirm::<WriteFile>()
+                .confirm::<DeleteFile>()
+                .confirm_with_ctx::<Fetch>(http_client())
+                .add::<CurrentDateTime>()
+                .add::<AskUser>()
+                .confirm::<Shell>(),
+        );
         App {
             tabs: vec![Tab::new(
                 0,
                 events.sender(),
                 Arc::clone(&registry),
                 llm.default_model(),
+                Arc::clone(&tools),
             )],
             active: 0,
             next_id: 1,
             registry,
             events,
             llm,
-            tools: tools::Registry::new()
-                .add::<OpenFile>()
-                .add::<EditFile>()
-                .add::<WriteFile>()
-                .add::<DeleteFile>()
-                .add_with_ctx::<Fetch>(http_client())
-                .add::<CurrentDateTime>()
-                .add::<Shell>(),
+            tools,
             sessions: session::names(),
             quit_pending: false,
             highlighter: Highlighter::new(),
@@ -151,6 +159,7 @@ impl App {
             self.events.sender(),
             Arc::clone(&self.registry),
             self.tabs[self.active].model.clone(),
+            Arc::clone(&self.tools),
         ));
         self.active = self.tabs.len() - 1;
     }
@@ -188,7 +197,7 @@ impl App {
             return;
         }
         self.quit_pending = false;
-        if let Some(command) = self.tabs[self.active].on_key(key, &self.llm, &self.tools) {
+        if let Some(command) = self.tabs[self.active].on_key(key, &self.llm) {
             self.run_command(command);
         }
     }
@@ -289,7 +298,7 @@ impl App {
             }
             Some(Ok(Event::Paste(text))) => {
                 let tab = self.active_tab();
-                if !tab.comment.paste(&text) {
+                if !tab.turn.approval.comment.paste(&text) {
                     tab.input.insert_str(&text);
                 }
                 true
@@ -323,7 +332,7 @@ impl App {
                     return;
                 };
                 tab.turn
-                    .on_event(tagged, &mut tab.chat, &self.llm, &tab.model, &self.tools);
+                    .on_event(tagged, &mut tab.chat, &self.llm, &tab.model);
             }
         }
     }

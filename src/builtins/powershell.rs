@@ -1,17 +1,17 @@
 use std::process::Stdio;
 use std::time::Duration;
 
-use super::{CommandOutput, truncate};
+use super::{CommandOutput, Detail, truncate};
 use serde::Deserialize;
 use tokio::{process::Command, time::timeout};
-use tools::{Schema, Tool};
+use tools::{Confirm, ToolSchema};
 
 const MAX_OUTPUT_BYTES: usize = 1024 * 1024;
 const DEFAULT_TIMEOUT_SECS: u64 = 5;
 
 /// Run a `powershell` command
-#[derive(Deserialize, Schema)]
-#[tool(approval)]
+#[derive(Deserialize, ToolSchema)]
+#[tool(reason)]
 pub struct Powershell {
     /// Command to run, passed as a single argument to the shell.
     command: String,
@@ -21,9 +21,10 @@ pub struct Powershell {
     timeout_secs: Option<u64>,
 }
 
-impl Tool for Powershell {
+impl Confirm for Powershell {
     type Ctx = ();
     type Output = CommandOutput;
+    type Detail = Detail;
 
     async fn run(self, _ctx: &()) -> Result<CommandOutput, String> {
         let mut command = Command::new("powershell");

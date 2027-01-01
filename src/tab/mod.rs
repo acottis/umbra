@@ -1,12 +1,12 @@
 mod clipboard;
 pub mod command;
-mod comment;
 mod completion;
 mod input;
 
 use std::collections::BTreeSet;
 use std::sync::Arc;
 
+use crate::builtins::Registry;
 use crate::chat::session::{self, Session};
 use crate::chat::{Chat, Image, Message, Role};
 use crate::client::{LlmClient, Model};
@@ -15,7 +15,6 @@ use crate::skills::SkillRegistry;
 use crate::turn::Turn;
 use crate::ui::{ConversationView, InputBoxState};
 use command::Command;
-pub use comment::Comment;
 use completion::Completer;
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use input::InputEditor;
@@ -30,7 +29,6 @@ pub struct Tab {
     pub id: u64,
     pub chat: Chat,
     pub input: InputEditor,
-    pub comment: Comment,
     pub input_state: InputBoxState,
     pub view: ConversationView,
     pub completer: Completer,
@@ -51,16 +49,16 @@ impl Tab {
         tx: UnboundedSender<AppEvent>,
         registry: Arc<SkillRegistry>,
         model: Model,
+        tools: Arc<Registry>,
     ) -> Tab {
         Tab {
             id,
             chat: Chat::default(),
             input: InputEditor::default(),
-            comment: Comment::default(),
             input_state: InputBoxState::default(),
             view: ConversationView::default(),
             completer: Completer::default(),
-            turn: Turn::new(id, tx),
+            turn: Turn::new(id, tx, tools),
             model,
             pending_images: Vec::new(),
             rewind: None,
@@ -87,7 +85,6 @@ impl Tab {
     }
 
     pub fn cancel(&mut self) {
-        self.comment = Comment::default();
         self.turn.cancel(&mut self.chat);
     }
 
@@ -103,26 +100,27 @@ impl Tab {
         true
     }
 
-    pub fn on_key(
-        &mut self,
-        key: KeyEvent,
-        llm: &LlmClient,
-        tools: &tools::Registry,
-    ) -> Option<Command> {
+    pub fn on_key(&mut self, key: KeyEvent, llm: &LlmClient) -> Option<Command> {
         let ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
         let alt = key.modifiers.contains(KeyModifiers::ALT);
         let shift = key.modifiers.contains(KeyModifiers::SHIFT);
         if self.turn.awaiting_approval() {
-            if self.comment.on_key(key) {
+            if self.turn.approval.comment.on_key(key) {
+                return None;
+            }
+            let (chat, model) = (&mut self.chat, &self.model);
+            if let Some(answer) = self.turn.approval.answer(key.code) {
+                self.turn.resolve(Some(answer), chat, llm, model);
                 return None;
             }
             match key.code {
-                KeyCode::Char('y') => self.turn.decide(true, self.comment.take(), tools),
-                KeyCode::Char('n') => self.turn.decide(false, self.comment.take(), tools),
-                KeyCode::Char('a') => self.turn.decide_all(true, self.comment.take(), tools),
-                KeyCode::Esc => self.turn.decide_all(false, self.comment.take(), tools),
-                KeyCode::Up => self.turn.select_up(),
-                KeyCode::Down => self.turn.select_down(),
+                KeyCode::Char('n') => self.turn.resolve(None, chat, llm, model),
+                KeyCode::Char('a') => self.turn.approve_all(chat, llm, model),
+                KeyCode::Esc => self.turn.decline_all(chat, llm, model),
+                KeyCode::Up => self.turn.approval.select_up(),
+                KeyCode::Down => self.turn.approval.select_down(),
+                KeyCode::PageUp => self.view.page_up(),
+                KeyCode::PageDown => self.view.page_down(),
                 _ => {}
             }
             return None;
@@ -139,7 +137,7 @@ impl Tab {
             KeyCode::Enter if alt || ctrl || shift => self.input.insert_char('\n'),
             KeyCode::Enter => {
                 if !self.completer.accept(&mut self.input) {
-                    return self.submit(llm, tools);
+                    return self.submit(llm);
                 }
             }
             KeyCode::Up if alt => self.rewind_step(true),
@@ -268,7 +266,7 @@ impl Tab {
         self.session_name = Some(name);
     }
 
-    fn submit(&mut self, llm: &LlmClient, tools: &tools::Registry) -> Option<Command> {
+    fn submit(&mut self, llm: &LlmClient) -> Option<Command> {
         let text = self.input.text().trim().to_string();
         let command = command::parse(&text);
         if (text.is_empty() && self.pending_images.is_empty())
@@ -297,7 +295,7 @@ impl Tab {
         }
         let images = std::mem::take(&mut self.pending_images);
         self.chat.push_user(text, images);
-        self.turn.start(&mut self.chat, llm, &self.model, tools);
+        self.turn.start(&mut self.chat, llm, &self.model);
         None
     }
 

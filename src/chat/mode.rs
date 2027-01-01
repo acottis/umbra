@@ -1,3 +1,5 @@
+use crate::builtins::{Registry, ToolSpec};
+
 #[derive(Default)]
 pub struct Tools {
     enabled: bool,
@@ -12,18 +14,19 @@ impl Tools {
         if self.enabled { "agent" } else { "ask" }
     }
 
-    pub fn specs<'a>(&self, registry: &'a tools::Registry) -> &'a [tools::Spec] {
+    pub fn specs<'a>(&self, registry: &'a Registry) -> &'a [ToolSpec] {
         if self.enabled { registry.specs() } else { &[] }
     }
 
     pub fn instruction(&self) -> String {
-        if !self.enabled {
-            return "Tools have been disabled.".to_string();
-        }
-        let tools = "Tools are available.\nOnly use the `shell_command` tool if other tools cannot complete the task.";
-        let Ok(pwd) = std::env::current_dir() else {
-            return tools.to_string();
+        let tools = if self.enabled {
+            "Tools are available.\nOnly use the `shell_command` tool if other tools cannot complete the task."
+        } else {
+            "Tools have been disabled, check the active tool list before trying to call any."
         };
-        format!("{tools}\nCurrent working directory: {}", pwd.display())
+        match std::env::current_dir() {
+            Ok(dir) => format!("{tools}\nCurrent working directory: {}", dir.display()),
+            Err(_) => tools.to_string(),
+        }
     }
 }

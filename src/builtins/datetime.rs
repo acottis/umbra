@@ -1,10 +1,10 @@
 use serde::Deserialize;
 use time::OffsetDateTime;
 use time::format_description::well_known::Rfc3339;
-use tools::{Schema, Tool};
+use tools::{Tool, ToolSchema};
 
 /// Return the current date and time in UTC, formatted as ISO 8601 (RFC 3339).
-#[derive(Deserialize, Schema)]
+#[derive(Deserialize, ToolSchema)]
 pub struct CurrentDateTime {}
 
 impl Tool for CurrentDateTime {

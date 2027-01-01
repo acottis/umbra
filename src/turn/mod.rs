@@ -1,15 +1,23 @@
-use futures_util::future::join_all;
-use tokio::sync::mpsc::UnboundedSender;
-use tokio::task::JoinHandle;
+mod approval;
+mod comment;
 
+use std::sync::Arc;
+
+use tokio::sync::mpsc::UnboundedSender;
+use tokio::task::JoinSet;
+
+use crate::builtins::{Detail, Registry, Step, ToolFuture};
 use crate::chat::{Chat, Outcome, ToolCall, ToolOutput};
 use crate::client::{LlmClient, Model, StreamEvent};
 use crate::event::AppEvent;
+pub use approval::Approval;
+use approval::Job;
+pub use comment::Comment;
 
 pub enum TurnEvent {
     Stream(StreamEvent),
     StreamEnded(Result<(), String>),
-    ToolResults(Vec<ToolOutput>),
+    Step(Job, Result<Step, String>),
 }
 
 pub struct TaggedEvent {
@@ -18,96 +26,41 @@ pub struct TaggedEvent {
     pub event: TurnEvent,
 }
 
-#[derive(Clone)]
-struct TurnHandle {
-    tx: UnboundedSender<AppEvent>,
-    id: u64,
-    epoch: u64,
-}
-
-impl TurnHandle {
-    fn send(&self, event: TurnEvent) {
-        let _ = self.tx.send(AppEvent::Turn(TaggedEvent {
-            id: self.id,
-            epoch: self.epoch,
-            event,
-        }));
-    }
-}
-
-struct DecidedToolCall {
-    call: ToolCall,
-    approved: bool,
-    comment: Option<String>,
-}
-
-impl DecidedToolCall {
-    fn new(call: ToolCall, approved: bool, comment: Option<String>) -> Self {
-        Self {
-            call,
-            approved,
-            comment,
-        }
-    }
-
-    fn approved(call: ToolCall) -> Self {
-        Self::new(call, true, None)
-    }
-
-    fn run(self, tools: &tools::Registry) -> impl Future<Output = ToolOutput> + use<> {
-        let Self {
-            call,
-            approved,
-            comment,
-        } = self;
-        let run = approved.then(|| tools.start(&call.name, &call.arguments));
-        async move {
-            let outcome = match run {
-                Some(run) => run.await.map_or_else(Outcome::Failed, Outcome::Done),
-                None => Outcome::Declined,
-            };
-            ToolOutput {
-                call_id: call.call_id,
-                name: call.name,
-                outcome,
-                comment,
-            }
-        }
-    }
-}
-
 pub struct Turn {
-    pending: Vec<ToolCall>,
-    decided: Vec<DecidedToolCall>,
-    selected: usize,
+    pub approval: Approval,
     collected: Vec<ToolCall>,
-    handle: Option<JoinHandle<()>>,
+    running: usize,
+    outputs: Vec<ToolOutput>,
+    tasks: JoinSet<()>,
     epoch: u64,
     id: u64,
     tx: UnboundedSender<AppEvent>,
+    tools: Arc<Registry>,
     context_used: Option<u32>,
 }
 
 impl Turn {
-    pub fn new(id: u64, tx: UnboundedSender<AppEvent>) -> Self {
+    pub fn new(id: u64, tx: UnboundedSender<AppEvent>, tools: Arc<Registry>) -> Self {
         Self {
-            pending: Vec::new(),
-            decided: Vec::new(),
-            selected: 0,
+            approval: Approval::default(),
             collected: Vec::new(),
-            handle: None,
+            running: 0,
+            outputs: Vec::new(),
+            tasks: JoinSet::new(),
             epoch: 0,
             id,
             tx,
+            tools,
             context_used: None,
         }
     }
 
-    fn handle(&self) -> TurnHandle {
-        TurnHandle {
-            tx: self.tx.clone(),
-            id: self.id,
-            epoch: self.epoch,
+    fn sender(&self) -> impl Fn(TurnEvent) + Clone + Send + use<> {
+        let tx = self.tx.clone();
+        let id = self.id;
+        let epoch = self.epoch;
+        move |event| {
+            let _ = tx.send(AppEvent::Turn(TaggedEvent { id, epoch, event }));
         }
     }
 
@@ -120,97 +73,68 @@ impl Turn {
     }
 
     pub fn awaiting_approval(&self) -> bool {
-        !self.pending.is_empty()
+        self.approval.is_waiting()
     }
 
-    pub fn approval_pending(&self) -> &[ToolCall] {
-        &self.pending
-    }
-
-    pub fn approval_selected(&self) -> usize {
-        self.selected.min(self.pending.len().saturating_sub(1))
-    }
-
-    pub fn select_up(&mut self) {
-        if self.awaiting_approval() {
-            self.selected = self.selected.saturating_sub(1);
-        }
-    }
-
-    pub fn select_down(&mut self) {
-        if self.awaiting_approval() {
-            self.selected = (self.selected + 1).min(self.pending.len().saturating_sub(1));
-        }
-    }
-
-    pub fn decide(&mut self, approved: bool, comment: Option<String>, tools: &tools::Registry) {
-        if !self.awaiting_approval() {
-            return;
-        }
-        let call = self.pending.remove(self.selected);
-        self.decided
-            .push(DecidedToolCall::new(call, approved, comment));
-        self.selected = self.selected.min(self.pending.len().saturating_sub(1));
-        if self.pending.is_empty() {
-            self.run_decided(tools);
-        }
-    }
-
-    pub fn decide_all(
+    pub fn resolve(
         &mut self,
-        approved: bool,
-        mut comment: Option<String>,
-        tools: &tools::Registry,
-    ) {
-        if !self.awaiting_approval() {
-            return;
-        }
-        self.decided.extend(
-            self.pending
-                .drain(..)
-                .map(|call| DecidedToolCall::new(call, approved, comment.take())),
-        );
-        self.run_decided(tools);
-    }
-
-    pub fn start(
-        &mut self,
+        answer: Option<String>,
         chat: &mut Chat,
         llm: &LlmClient,
         model: &Model,
-        tools: &tools::Registry,
     ) {
+        if !self.awaiting_approval() {
+            return;
+        }
+        let (job, pending) = self.approval.take();
+        match answer {
+            Some(answer) => self.run(job, (pending.resume)(answer)),
+            None => self.output(job, Outcome::Declined),
+        }
+        self.settle(chat, llm, model);
+    }
+
+    pub fn approve_all(&mut self, chat: &mut Chat, llm: &LlmClient, model: &Model) {
+        while self.approval.select_confirm() {
+            self.resolve(Some(String::new()), chat, llm, model);
+        }
+    }
+
+    pub fn decline_all(&mut self, chat: &mut Chat, llm: &LlmClient, model: &Model) {
+        while self.awaiting_approval() {
+            self.resolve(None, chat, llm, model);
+        }
+    }
+
+    pub fn start(&mut self, chat: &mut Chat, llm: &LlmClient, model: &Model) {
+        self.tasks = JoinSet::new();
         chat.begin_turn();
-        let handle = self.handle();
-        let stream = handle.clone();
+        let send = self.sender();
+        let stream = send.clone();
         let response = llm.stream(
             model,
             chat.messages(),
-            chat.tools.specs(tools),
+            chat.tools.specs(&self.tools),
             &chat.tools.instruction(),
-            move |event| {
-                stream.send(TurnEvent::Stream(event));
-            },
+            move |event| stream(TurnEvent::Stream(event)),
         );
-        self.handle = Some(tokio::spawn(async move {
-            handle.send(TurnEvent::StreamEnded(response.await));
-        }));
+        self.tasks.spawn(async move {
+            send(TurnEvent::StreamEnded(response.await));
+        });
     }
 
     fn reset(&mut self) {
-        self.pending.clear();
-        self.decided.clear();
-        self.selected = 0;
+        self.approval = Approval::default();
         self.collected.clear();
+        self.running = 0;
+        self.outputs.clear();
         self.context_used = None;
     }
 
     pub fn cancel(&mut self, chat: &mut Chat) {
         self.reset();
         self.epoch += 1;
-        if let Some(handle) = self.handle.take() {
-            handle.abort();
-        }
+        self.tasks = JoinSet::new();
         chat.end_turn();
     }
 
@@ -220,7 +144,6 @@ impl Turn {
         chat: &mut Chat,
         llm: &LlmClient,
         model: &Model,
-        tools: &tools::Registry,
     ) {
         if epoch != self.epoch {
             return;
@@ -231,52 +154,71 @@ impl Turn {
             TurnEvent::Stream(StreamEvent::ReasoningDelta { item_id, text }) => {
                 chat.append_thinking(&item_id, &text)
             }
-            TurnEvent::Stream(StreamEvent::ToolCall(call)) => {
+            TurnEvent::Stream(StreamEvent::ToolCall(mut call)) => {
+                call.reason = tools::reason(&call.arguments);
                 chat.record_invocation(call.clone());
                 self.collected.push(call);
             }
-            TurnEvent::StreamEnded(Ok(())) => self.finish(chat, tools),
+            TurnEvent::StreamEnded(Ok(())) => self.finish(chat),
             TurnEvent::StreamEnded(Err(message)) => {
                 self.reset();
                 chat.set_error(&message);
             }
-            TurnEvent::ToolResults(results) => {
-                if chat.is_streaming() {
-                    chat.end_turn();
-                    for output in results {
-                        chat.record_tool_output(output);
+            TurnEvent::Step(mut job, step) => {
+                self.running -= 1;
+                match step {
+                    Ok(Step::Pending(pending)) => {
+                        if let Detail::Diff(diff) = &pending.detail {
+                            chat.record_diff(&job.call.call_id, diff.clone());
+                            job.call.diff = Some(diff.clone());
+                        }
+                        self.approval.push(job, pending);
                     }
-                    self.start(chat, llm, model, tools);
+                    Ok(Step::Done(output)) => self.output(job, Outcome::Done(output)),
+                    Err(e) => self.output(job, Outcome::Failed(e)),
                 }
+                self.settle(chat, llm, model);
             }
         }
     }
 
-    fn finish(&mut self, chat: &mut Chat, tools: &tools::Registry) {
+    fn finish(&mut self, chat: &mut Chat) {
         if self.collected.is_empty() {
             chat.end_turn();
             return;
         }
-        let (gated, auto): (Vec<_>, Vec<_>) = std::mem::take(&mut self.collected)
-            .into_iter()
-            .partition(|call| tools.requires_approval(&call.name));
-        self.decided = auto.into_iter().map(DecidedToolCall::approved).collect();
-        self.pending = gated;
-        self.selected = 0;
-        if self.pending.is_empty() {
-            self.run_decided(tools);
+        for call in std::mem::take(&mut self.collected) {
+            let future = self.tools.run(&call.name, &call.arguments);
+            let comment = None;
+            self.run(Job { call, comment }, future);
         }
     }
 
-    fn run_decided(&mut self, tools: &tools::Registry) {
-        let runs: Vec<_> = self
-            .decided
-            .drain(..)
-            .map(|decided| decided.run(tools))
-            .collect();
-        let handle = self.handle();
-        self.handle = Some(tokio::spawn(async move {
-            handle.send(TurnEvent::ToolResults(join_all(runs).await));
-        }));
+    fn run(&mut self, job: Job, future: ToolFuture) {
+        let send = self.sender();
+        self.running += 1;
+        self.tasks.spawn(async move {
+            send(TurnEvent::Step(job, future.await));
+        });
+    }
+
+    fn output(&mut self, job: Job, outcome: Outcome) {
+        self.outputs.push(ToolOutput {
+            call_id: job.call.call_id,
+            name: job.call.name,
+            outcome,
+            comment: job.comment,
+        });
+    }
+
+    fn settle(&mut self, chat: &mut Chat, llm: &LlmClient, model: &Model) {
+        if self.running > 0 || self.awaiting_approval() {
+            return;
+        }
+        chat.end_turn();
+        for output in std::mem::take(&mut self.outputs) {
+            chat.record_tool_output(output);
+        }
+        self.start(chat, llm, model);
     }
 }

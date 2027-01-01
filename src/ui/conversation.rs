@@ -2,7 +2,8 @@ use std::borrow::Cow;
 use std::collections::HashSet;
 use std::io;
 
-use crate::chat::{Message, Role};
+use crate::builtins::AskUser;
+use crate::chat::{Message, Role, ToolCall};
 use crate::ui::{Highlighter, MarkdownState, chip_lines};
 use crossterm::clipboard::CopyToClipboard;
 use crossterm::event::{KeyCode, KeyEvent, MouseButton, MouseEvent, MouseEventKind};
@@ -28,6 +29,17 @@ fn collapsed_preview(output: &str) -> String {
         }
         _ => output.to_string(),
     }
+}
+
+fn tool_title(call: &ToolCall) -> String {
+    if let Some(reason) = &call.reason {
+        return format!("{} — {}", call.name, reason.text);
+    }
+    if call.diff.is_some() {
+        return call.name.clone();
+    }
+    let body = AskUser::describe(call);
+    format!("{} {}", call.name, body.as_ref().unwrap_or(&call.arguments))
 }
 
 fn source_text(msg: &Message) -> Cow<'_, str> {
@@ -83,12 +95,7 @@ fn message_lines(
             ("error: ", red.bold(), red, Cow::Borrowed(text.as_str()))
         }
         Message::Thinking(t) => ("thinking: ", dim, dim, collapsible(&t.text)),
-        Message::ToolCall(call) => (
-            "tool: ",
-            tool,
-            plain,
-            Cow::Owned(format!("{} {}", call.name, call.arguments)),
-        ),
+        Message::ToolCall(call) => ("tool: ", tool, plain, Cow::Owned(tool_title(call))),
         Message::ToolOutput(out) => {
             let text = out.text().replace('\t', "    ");
             let body_style = if out.is_error() {
@@ -139,6 +146,13 @@ fn message_lines(
             lines.splice(1..1, chip_lines(&m.images));
         }
     }
+    if let Message::ToolCall(call) = msg {
+        if let Some(diff) = &call.diff {
+            lines.extend(super::diff::diff_lines(diff, highlighter));
+        } else if let Some(reason) = &call.reason {
+            lines.push(Line::styled(reason.arguments.clone(), dim));
+        }
+    }
     lines.push(Line::default());
     lines
 }
@@ -181,6 +195,7 @@ pub struct ConversationView {
     tail_text: String,
     tail_state: Option<MarkdownState>,
     width: u16,
+    diffs: usize,
     expanded: HashSet<usize>,
     scroll: u16,
     scroll_max: u16,
@@ -438,7 +453,12 @@ impl ConversationView {
     ) {
         let rewind_changed = self.rewind != rewind;
         self.rewind = rewind;
-        let unchanged = width == self.width && !rewind_changed;
+        let diffs = messages
+            .iter()
+            .filter(|msg| matches!(msg, Message::ToolCall(call) if call.diff.is_some()))
+            .count();
+        let unchanged = width == self.width && !rewind_changed && diffs == self.diffs;
+        self.diffs = diffs;
         let stable = unchanged && messages.len() == self.layout.len();
         let keep = if unchanged && messages.len() > self.layout.len() {
             self.layout.len().saturating_sub(1)

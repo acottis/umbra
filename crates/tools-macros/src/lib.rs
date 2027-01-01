@@ -7,7 +7,7 @@ use syn::{
     punctuated::Punctuated,
 };
 
-/// Derives `tools::Schema` for a struct whose fields are a tool's inputs.
+/// Derives `tools::ToolSchema` for a struct whose fields are a tool's inputs.
 ///
 /// The name is the snake_case struct name, the description is the struct doc
 /// comment (required), and each field becomes a JSON Schema property described by its
@@ -15,12 +15,13 @@ use syn::{
 /// on a field renames its property; other serde attributes that change the
 /// accepted input are rejected.
 ///
-/// `#[tool(approval)]` makes the agent ask the user before running the tool.
+/// `#[tool(reason)]` adds a required `reason` property, which the model fills
+/// in for the user and `tools::reason` reads back out of the arguments.
 ///
 /// ```rust,ignore
 /// /// Create a file, or replace the whole contents of an existing one.
-/// #[derive(Deserialize, Schema)]
-/// #[tool(approval)]
+/// #[derive(Deserialize, ToolSchema)]
+/// #[tool(reason)]
 /// struct WriteFile {
 ///     /// Full path of the file to write.
 ///     path: String,
@@ -36,7 +37,7 @@ use syn::{
 ///     }
 /// }
 /// ```
-#[proc_macro_derive(Schema, attributes(tool))]
+#[proc_macro_derive(ToolSchema, attributes(tool))]
 pub fn derive_tool_schema(input: TokenStream) -> TokenStream {
     let input = parse_macro_input!(input as DeriveInput);
     impl_tool_schema(&input)
@@ -48,7 +49,7 @@ fn impl_tool_schema(input: &DeriveInput) -> syn::Result<TokenStream2> {
     if !input.generics.params.is_empty() {
         return Err(syn::Error::new_spanned(
             &input.generics,
-            "Schema derive only supports non-generic structs",
+            "ToolSchema derive only supports non-generic structs",
         ));
     }
     let Data::Struct(DataStruct {
@@ -58,7 +59,7 @@ fn impl_tool_schema(input: &DeriveInput) -> syn::Result<TokenStream2> {
     else {
         return Err(syn::Error::new_spanned(
             &input.ident,
-            "Schema derive only supports structs with named fields",
+            "ToolSchema derive only supports structs with named fields",
         ));
     };
     reject_container_serde(&input.attrs)?;
@@ -95,12 +96,20 @@ fn impl_tool_schema(input: &DeriveInput) -> syn::Result<TokenStream2> {
             "tools need a doc comment; it is the description shown to the model",
         ));
     };
-    let requires_approval = requires_approval(&input.attrs)?;
+    let ToolOptions { reason } = tool_options(&input.attrs)?;
+    if reason {
+        let reason = LitStr::new("reason", Span::call_site());
+        schemas.push(quote! { {
+            "type": "string",
+            "description": "One short sentence, shown to the user, saying why you are making this call.",
+        } });
+        required.push(reason.clone());
+        names.push(reason);
+    }
     Ok(quote! {
-        impl ::tools::Schema for #ident {
+        impl ::tools::ToolSchema for #ident {
             const NAME: &'static str = #name;
             const DESCRIPTION: &'static str = #description;
-            const REQUIRES_APPROVAL: bool = #requires_approval;
 
             fn parameters() -> ::tools::serde_json::Value {
                 ::tools::serde_json::json!({
@@ -130,19 +139,24 @@ fn snake_case(name: &str) -> String {
     result
 }
 
-fn requires_approval(attrs: &[Attribute]) -> syn::Result<bool> {
-    let mut approval = false;
+#[derive(Default)]
+struct ToolOptions {
+    reason: bool,
+}
+
+fn tool_options(attrs: &[Attribute]) -> syn::Result<ToolOptions> {
+    let mut options = ToolOptions::default();
     for attr in attrs.iter().filter(|attr| attr.path().is_ident("tool")) {
         attr.parse_nested_meta(|meta| {
-            if meta.path.is_ident("approval") {
-                approval = true;
+            if meta.path.is_ident("reason") {
+                options.reason = true;
                 Ok(())
             } else {
-                Err(meta.error("unknown #[tool(...)] attribute; only `approval` is supported"))
+                Err(meta.error("unknown #[tool(...)] attribute; only `reason` is supported"))
             }
         })?;
     }
-    Ok(approval)
+    Ok(options)
 }
 
 fn reject_container_serde(attrs: &[Attribute]) -> syn::Result<()> {
@@ -151,7 +165,7 @@ fn reject_container_serde(attrs: &[Attribute]) -> syn::Result<()> {
             if meta.path().is_ident("rename_all") || meta.path().is_ident("default") {
                 return Err(syn::Error::new_spanned(
                     meta,
-                    "Schema derive does not support this serde attribute",
+                    "ToolSchema derive does not support this serde attribute",
                 ));
             }
         }
@@ -172,7 +186,7 @@ fn serde_rename(field: &Field) -> syn::Result<Option<String>> {
                 Ok(())
             } else {
                 Err(meta.error(
-                    "Schema derive only supports `rename = \"...\"` in field serde attributes",
+                    "ToolSchema derive only supports `rename = \"...\"` in field serde attributes",
                 ))
             }
         })?;

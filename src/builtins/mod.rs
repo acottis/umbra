@@ -1,3 +1,4 @@
+mod ask;
 mod datetime;
 mod fetch;
 mod file;
@@ -8,8 +9,9 @@ mod shell;
 
 use std::fmt::{self, Display, Formatter};
 
-use tools::IntoOutput;
+use tools::Output;
 
+pub use ask::AskUser;
 pub use datetime::CurrentDateTime;
 pub use fetch::{Fetch, http_client};
 pub use file::{DeleteFile, EditFile, OpenFile, WriteFile};
@@ -17,6 +19,23 @@ pub use file::{DeleteFile, EditFile, OpenFile, WriteFile};
 pub use powershell::Powershell;
 #[cfg(not(windows))]
 pub use shell::ShellCommand;
+
+#[derive(Default)]
+pub enum Detail {
+    #[default]
+    None,
+    Diff(String),
+    Ask {
+        question: String,
+        options: Vec<String>,
+    },
+}
+
+pub type Step = tools::Step<Detail>;
+pub type Pending = tools::Pending<Detail>;
+pub type ToolFuture = tools::ToolFuture<Detail>;
+pub type ToolSpec = tools::ToolSpec<Detail>;
+pub type Registry = tools::Registry<Detail>;
 
 pub fn truncate(text: &str, max_bytes: usize) -> String {
     if text.len() <= max_bytes {
@@ -48,7 +67,11 @@ impl Display for CommandOutput {
     }
 }
 
-impl IntoOutput for CommandOutput {}
+impl From<CommandOutput> for Output {
+    fn from(output: CommandOutput) -> Self {
+        output.to_string().into()
+    }
+}
 
 impl CommandOutput {
     pub fn checked(self) -> Result<Self, String> {

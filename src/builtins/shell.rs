@@ -1,17 +1,17 @@
 use std::process::Stdio;
 use std::time::Duration;
 
-use super::{CommandOutput, truncate};
+use super::{CommandOutput, Detail, truncate};
 use serde::Deserialize;
 use tokio::{process::Command, time::timeout};
-use tools::{Schema, Tool};
+use tools::{Confirm, ToolSchema};
 
 const MAX_OUTPUT_BYTES: usize = 1024 * 1024;
 const DEFAULT_TIMEOUT_SECS: u64 = 10;
 
 /// Run a `sh` command.
-#[derive(Deserialize, Schema)]
-#[tool(approval)]
+#[derive(Deserialize, ToolSchema)]
+#[tool(reason)]
 pub struct ShellCommand {
     /// Working directory to run in. Defaults to the current directory.
     cwd: Option<String>,
@@ -21,9 +21,10 @@ pub struct ShellCommand {
     timeout_secs: Option<u64>,
 }
 
-impl Tool for ShellCommand {
+impl Confirm for ShellCommand {
     type Ctx = ();
     type Output = CommandOutput;
+    type Detail = Detail;
 
     async fn run(self, _ctx: &()) -> Result<CommandOutput, String> {
         let mut command = Command::new("sh");
