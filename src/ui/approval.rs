@@ -122,19 +122,18 @@ impl ApprovalBar {
         detail: &Detail,
     ) -> Vec<Line<'static>> {
         let marker = Span::styled(if selected { "> " } else { "  " }, magenta_bold());
-        let name = Span::styled(
-            format!("{} ", call.name),
-            bold_if(selected).fg(Color::Magenta),
-        );
+        let name = Span::styled(call.name.clone(), bold_if(selected).fg(Color::Magenta));
         let mut lines = Vec::new();
         let (mut spans, all_arguments) = if let Some(reason) = &call.reason {
             lines.push(Line::from(vec![
                 marker,
+                name,
+                Span::raw(" — "),
                 Span::styled(reason.text.clone(), bold_if(selected)),
             ]));
-            (vec![Span::raw("  "), name], &reason.arguments)
+            (vec![Span::raw("  ")], &reason.arguments)
         } else {
-            (vec![marker, name], &call.arguments)
+            (vec![marker, name, Span::raw(" ")], &call.arguments)
         };
         if !matches!(detail, Detail::Diff(_)) && shell_command(call).is_none() {
             let (arguments, truncated) = truncate(all_arguments, ARGUMENTS_LIMIT);
@@ -142,8 +141,10 @@ impl ApprovalBar {
             if truncated {
                 spans.push(ellipsis());
             }
+            lines.push(Line::from(spans));
+        } else if call.reason.is_none() {
+            lines.push(Line::from(spans));
         }
-        lines.push(Line::from(spans));
         lines
     }
 }

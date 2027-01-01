@@ -18,15 +18,12 @@ fn as_text<'a>(bytes: &'a [u8], path: &str, action: &str) -> Result<&'a str, Str
 }
 
 fn diff(path: &str, before: &str, after: &str) -> Detail {
-    let diff = TextDiff::from_lines(before, after)
-        .unified_diff()
-        .header(path, path)
-        .to_string();
-    if diff.is_empty() {
-        Detail::None
-    } else {
-        Detail::Diff(diff)
-    }
+    Detail::Diff(
+        TextDiff::from_lines(before, after)
+            .unified_diff()
+            .header(path, path)
+            .to_string(),
+    )
 }
 
 async fn read_bytes(path: &str) -> Result<Option<Vec<u8>>, String> {
