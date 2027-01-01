@@ -197,7 +197,7 @@ impl Turn {
                     job.call.name,
                     chat.tools.label()
                 );
-                self.output(job, Outcome::Failed(message));
+                self.run(job, Box::pin(std::future::ready(Err(message))));
                 continue;
             }
             let future = self.tools.run(&job.call.name, &job.call.arguments);
