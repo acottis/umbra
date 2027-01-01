@@ -27,11 +27,11 @@ use crossterm::event::{
 use crossterm::execute;
 use event::{AppEvent, Events};
 use futures_util::StreamExt;
-use ratatui::{DefaultTerminal, Frame};
+use ratatui::{DefaultTerminal, Frame, layout::Rect};
 use skills::SkillRegistry;
 use tab::Tab;
 use tab::command::{ArgSource, Command};
-use ui::{Highlighter, TabAction, TabInfo, TabsBar, tab_action};
+use ui::{Highlighter, TabAction, TabInfo, TabsBar, tab_action, tab_action_at};
 
 struct TerminalModes;
 
@@ -61,6 +61,8 @@ impl Drop for TerminalModes {
 struct App {
     highlighter: Highlighter,
     tabs: Vec<Tab>,
+    tab_infos: Vec<TabInfo>,
+    tab_area: Rect,
     active: usize,
     next_id: u64,
     registry: Arc<SkillRegistry>,
@@ -96,6 +98,8 @@ impl App {
                 llm.default_model(),
                 Arc::clone(&tools),
             )],
+            tab_infos: Vec::new(),
+            tab_area: Rect::default(),
             active: 0,
             next_id: 1,
             registry,
@@ -125,7 +129,7 @@ impl App {
 
     fn render(&mut self, frame: &mut Frame) {
         let active = self.active;
-        let tabs: Vec<TabInfo> = self
+        self.tab_infos = self
             .tabs
             .iter()
             .map(|tab| TabInfo {
@@ -134,10 +138,10 @@ impl App {
             })
             .collect();
         let tabs = TabsBar {
-            tabs: &tabs,
+            tabs: &self.tab_infos,
             active,
         };
-        ui::draw(
+        self.tab_area = ui::draw(
             frame,
             &mut self.tabs[active],
             &tabs,
@@ -171,13 +175,17 @@ impl App {
         }
     }
 
+    fn apply_tab_action(&mut self, action: TabAction) {
+        match action {
+            TabAction::Switch(idx) => self.active = idx,
+            TabAction::New => self.new_tab(),
+            TabAction::Close => self.close_active(),
+        }
+    }
+
     fn on_key(&mut self, key: KeyEvent) {
         if let Some(action) = tab_action(key, self.tabs.len()) {
-            match action {
-                TabAction::Switch(idx) => self.active = idx,
-                TabAction::New => self.new_tab(),
-                TabAction::Close => self.close_active(),
-            }
+            self.apply_tab_action(action);
             self.quit_pending = false;
             return;
         }
@@ -301,9 +309,14 @@ impl App {
                 true
             }
             Some(Ok(Event::Mouse(mouse))) => {
-                let tab = &mut self.tabs[self.active];
-                tab.view
-                    .on_mouse(mouse, tab.chat.messages(), &self.highlighter)
+                if let Some(action) = tab_action_at(mouse, self.tab_area, &self.tab_infos) {
+                    self.apply_tab_action(action);
+                    true
+                } else {
+                    let tab = &mut self.tabs[self.active];
+                    tab.view
+                        .on_mouse(mouse, tab.chat.messages(), &self.highlighter)
+                }
             }
             Some(Ok(Event::Resize(..))) => true,
             Some(Err(_)) | None => {

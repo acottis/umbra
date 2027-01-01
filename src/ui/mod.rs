@@ -15,12 +15,12 @@ pub use conversation::{Conversation, ConversationView};
 pub use highlight::{Highlighter, MarkdownState};
 pub use input::{InputBox, InputBoxState};
 pub use popup::Popup;
-pub use tabs::{TabAction, TabInfo, TabsBar, tab_action};
+pub use tabs::{TabAction, TabInfo, TabsBar, tab_action, tab_action_at};
 
 use crate::tab::Tab;
 use ratatui::{
     Frame,
-    layout::{Constraint, Layout},
+    layout::{Constraint, Layout, Rect},
 };
 
 pub fn draw(
@@ -29,7 +29,7 @@ pub fn draw(
     tabs: &TabsBar,
     quit_pending: bool,
     highlighter: &Highlighter,
-) {
+) -> Rect {
     let context = match (tab.turn.context_used(), tab.model.context_window()) {
         (Some(current), Some(max)) => Some((current, max)),
         _ => None,
@@ -85,4 +85,5 @@ pub fn draw(
     if let Some((current, max)) = context {
         frame.render_widget(&ContextUsage { current, max }, input_area);
     }
+    tab_area
 }
