@@ -11,6 +11,7 @@ use super::Detail;
 const MAX_LINE_CHARS: usize = 2000;
 const MAX_LINES: usize = 2000;
 const MAX_BYTES: usize = 1024 * 1024;
+const MAX_GLOB_RESULTS: usize = 1000;
 
 fn as_text<'a>(bytes: &'a [u8], path: &str, action: &str) -> Result<&'a str, String> {
     std::str::from_utf8(bytes).map_err(|e| format!("could not {action} '{path}': {e}"))
@@ -110,6 +111,73 @@ impl Tool for ReadFile {
             out.push(capped);
         }
         Ok(out.join("\n"))
+    }
+}
+
+/// Find paths matching any of the given glob patterns.
+#[derive(Deserialize, Schema)]
+#[tool(reason)]
+pub struct Glob {
+    /// Glob patterns, e.g. `**/*.rs` or `src/**/*.md`.
+    patterns: Vec<String>,
+    /// Directory to search from. Defaults to the current working directory.
+    path: Option<String>,
+    /// Include directories in the results.
+    include_dirs: Option<bool>,
+    /// Include files and directories excluded by `.gitignore` and related git ignore files.
+    include_gitignored: Option<bool>,
+}
+
+impl Tool for Glob {
+    type Ctx = ();
+    type Output = String;
+
+    async fn run(self, _ctx: &()) -> Result<String, String> {
+        let root = match &self.path {
+            Some(path) => Path::new(path).to_path_buf(),
+            None => std::env::current_dir().map_err(|e| e.to_string())?,
+        };
+        if !root.is_dir() {
+            return Err(format!(
+                "could not search '{}': not a directory",
+                root.display()
+            ));
+        }
+        let mut set = globset::GlobSetBuilder::new();
+        for pattern in &self.patterns {
+            let glob = globset::GlobBuilder::new(pattern)
+                .literal_separator(true)
+                .build()
+                .map_err(|e| format!("invalid pattern '{pattern}': {e}"))?;
+            set.add(glob);
+        }
+        let set = set.build().map_err(|e| e.to_string())?;
+        let include_dirs = self.include_dirs.unwrap_or(false);
+        let include_gitignored = self.include_gitignored.unwrap_or(false);
+        let mut builder = ignore::WalkBuilder::new(&root);
+        builder
+            .git_ignore(!include_gitignored)
+            .git_global(!include_gitignored)
+            .git_exclude(!include_gitignored);
+        let mut matches = Vec::new();
+        for entry in builder.build() {
+            let Ok(entry) = entry else { continue };
+            if !include_dirs && entry.file_type().is_some_and(|ty| ty.is_dir()) {
+                continue;
+            }
+            let Ok(relative) = entry.path().strip_prefix(&root) else {
+                continue;
+            };
+            if set.is_match(relative) {
+                matches.push(relative.display().to_string());
+            }
+        }
+        matches.sort();
+        if matches.len() > MAX_GLOB_RESULTS {
+            matches.truncate(MAX_GLOB_RESULTS);
+            matches.push("[truncated]".to_string());
+        }
+        Ok(matches.join("\n"))
     }
 }
 

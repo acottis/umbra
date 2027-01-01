@@ -27,3 +27,5 @@ unicode-width = "0.2"
 arboard = { version = "3.7", default-features = false, features = ["image-data", "wayland-data-control"] }
 png = { version = "0.18", default-features = false }
 syntect = { version = "5.3", default-features = false, features = ["parsing", "default-syntaxes", "regex-fancy"] }
+globset = "0.4.22"
+ignore = "0.4.35"

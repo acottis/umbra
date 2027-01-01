@@ -42,14 +42,14 @@ impl Tools {
         match self.mode {
             Mode::Agent => true,
             Mode::Ask => false,
-            Mode::Plan => matches!(name, "ask_user" | "read_file" | "current_datetime"),
+            Mode::Plan => matches!(name, "ask_user" | "read_file" | "glob" | "current_datetime"),
         }
     }
 
     pub fn instruction(&self) -> String {
         let tools = match self.mode {
             Mode::Plan => {
-                "Plan mode is active. Only read-only tools are available: `read_file`, `ask_user`, and `current_datetime`. Discuss the plan with the user and do not make changes yet."
+                "Plan mode is active. Only read-only tools are available: `read_file`, `glob`, `ask_user`, and `current_datetime`. Discuss the plan with the user and do not make changes yet."
             }
             Mode::Agent => {
                 "Tools are available.\nOnly use the `shell_command` tool if other tools cannot complete the task."

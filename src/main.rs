@@ -12,7 +12,8 @@ use std::io;
 use std::sync::Arc;
 
 use builtins::{
-    AskUser, CurrentDateTime, DeleteFile, EditFile, Fetch, ReadFile, Registry, Shell, WriteFile,
+    AskUser, CurrentDateTime, DeleteFile, EditFile, Fetch, Glob, ReadFile, Registry, Shell,
+    WriteFile,
 };
 use chat::session;
 use client::{EffortError, LlmClient, Model};
@@ -82,6 +83,7 @@ impl App {
         let tools = Arc::new(
             Registry::new()
                 .add::<ReadFile>()
+                .add::<Glob>()
                 .prepared::<EditFile>()
                 .prepared::<WriteFile>()
                 .confirm::<DeleteFile>()

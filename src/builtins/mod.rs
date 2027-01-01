@@ -12,7 +12,7 @@ pub use ask::AskUser;
 pub use command::run_command;
 pub use datetime::CurrentDateTime;
 pub use fetch::Fetch;
-pub use file::{DeleteFile, EditFile, ReadFile, WriteFile};
+pub use file::{DeleteFile, EditFile, Glob, ReadFile, WriteFile};
 #[cfg(windows)]
 pub use powershell::Powershell as Shell;
 #[cfg(not(windows))]
