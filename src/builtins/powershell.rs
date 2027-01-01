@@ -1,11 +1,11 @@
 use super::{Detail, run_command};
 use serde::Deserialize;
-use tools::{Confirm, ToolSchema};
+use tools::{Confirm, Schema};
 
 const DEFAULT_TIMEOUT_SECS: u64 = 5;
 
 /// Run a `powershell` command
-#[derive(Deserialize, ToolSchema)]
+#[derive(Deserialize, Schema)]
 #[tool(reason)]
 pub struct Powershell {
     /// Command to run, passed as a single argument to the shell.

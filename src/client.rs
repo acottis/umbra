@@ -1,6 +1,6 @@
 use std::time::Duration;
 
-use crate::builtins::ToolSpec;
+use crate::builtins::Spec;
 use crate::chat::{ChatMessage, Message, Outcome, ToolCall, ToolOutput};
 use crate::paths::home_dir;
 use serde::Deserialize;
@@ -132,7 +132,7 @@ impl LlmClient {
         &self,
         model: &Model,
         messages: &[Message],
-        tools: &[ToolSpec],
+        tools: &[Spec],
         instruction: &str,
         emit: F,
     ) -> impl Future<Output = Result<(), String>> + Send + use<F>
@@ -397,7 +397,7 @@ pub enum StreamEvent {
     Usage(u32),
 }
 
-fn provider_tool(spec: &ToolSpec) -> Value {
+fn provider_tool(spec: &Spec) -> Value {
     json!({
         "type": "function",
         "name": spec.name,

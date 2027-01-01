@@ -1,11 +1,11 @@
 use super::{Detail, run_command};
 use serde::Deserialize;
-use tools::{Confirm, ToolSchema};
+use tools::{Confirm, Schema};
 
 const DEFAULT_TIMEOUT_SECS: u64 = 10;
 
 /// Run a `sh` command.
-#[derive(Deserialize, ToolSchema)]
+#[derive(Deserialize, Schema)]
 #[tool(reason)]
 pub struct Shell {
     /// Working directory to run in. Defaults to the current directory.

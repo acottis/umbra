@@ -6,7 +6,7 @@ use std::sync::Arc;
 use tokio::sync::mpsc::UnboundedSender;
 use tokio::task::JoinSet;
 
-use crate::builtins::{Detail, Registry, Step, ToolFuture};
+use crate::builtins::{Detail, Registry, Step, StepFuture};
 use crate::chat::{Chat, Outcome, ToolCall, ToolOutput};
 use crate::client::{LlmClient, Model, StreamEvent};
 use crate::event::AppEvent;
@@ -198,7 +198,7 @@ impl Turn {
         }
     }
 
-    fn run(&mut self, job: Job, future: ToolFuture) {
+    fn run(&mut self, job: Job, future: StepFuture) {
         let send = self.sender();
         self.running += 1;
         self.tasks.spawn(async move {

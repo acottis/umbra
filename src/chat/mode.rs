@@ -1,4 +1,4 @@
-use crate::builtins::{Registry, ToolSpec};
+use crate::builtins::{Registry, Spec};
 
 #[derive(Default)]
 pub struct Tools {
@@ -14,7 +14,7 @@ impl Tools {
         if self.enabled { "agent" } else { "ask" }
     }
 
-    pub fn specs<'a>(&self, registry: &'a Registry) -> &'a [ToolSpec] {
+    pub fn specs<'a>(&self, registry: &'a Registry) -> &'a [Spec] {
         if self.enabled { registry.specs() } else { &[] }
     }
 

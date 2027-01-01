@@ -31,8 +31,8 @@ pub enum Detail {
 
 pub type Step = tools::Step<Detail>;
 pub type Pending = tools::Pending<Detail>;
-pub type ToolFuture = tools::ToolFuture<Detail>;
-pub type ToolSpec = tools::ToolSpec<Detail>;
+pub type StepFuture = tools::StepFuture<Detail>;
+pub type Spec = tools::Spec<Detail>;
 pub type Registry = tools::Registry<Detail>;
 
 pub fn truncate(text: &str, max_bytes: usize) -> String {

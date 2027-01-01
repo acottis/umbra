@@ -7,7 +7,7 @@ use syn::{
     punctuated::Punctuated,
 };
 
-/// Derives `tools::ToolSchema` for a struct whose fields are a tool's inputs.
+/// Derives `tools::Schema` for a struct whose fields are a tool's inputs.
 ///
 /// The name is the snake_case struct name, the description is the struct doc
 /// comment (required), and each field becomes a JSON Schema property described by its
@@ -20,7 +20,7 @@ use syn::{
 ///
 /// ```rust,ignore
 /// /// Create a file, or replace the whole contents of an existing one.
-/// #[derive(Deserialize, ToolSchema)]
+/// #[derive(Deserialize, Schema)]
 /// #[tool(reason)]
 /// struct WriteFile {
 ///     /// Full path of the file to write.
@@ -37,19 +37,19 @@ use syn::{
 ///     }
 /// }
 /// ```
-#[proc_macro_derive(ToolSchema, attributes(tool))]
-pub fn derive_tool_schema(input: TokenStream) -> TokenStream {
+#[proc_macro_derive(Schema, attributes(tool))]
+pub fn derive_schema(input: TokenStream) -> TokenStream {
     let input = parse_macro_input!(input as DeriveInput);
-    impl_tool_schema(&input)
+    impl_schema(&input)
         .unwrap_or_else(syn::Error::into_compile_error)
         .into()
 }
 
-fn impl_tool_schema(input: &DeriveInput) -> syn::Result<TokenStream2> {
+fn impl_schema(input: &DeriveInput) -> syn::Result<TokenStream2> {
     if !input.generics.params.is_empty() {
         return Err(syn::Error::new_spanned(
             &input.generics,
-            "ToolSchema derive only supports non-generic structs",
+            "Schema derive only supports non-generic structs",
         ));
     }
     let Data::Struct(DataStruct {
@@ -59,7 +59,7 @@ fn impl_tool_schema(input: &DeriveInput) -> syn::Result<TokenStream2> {
     else {
         return Err(syn::Error::new_spanned(
             &input.ident,
-            "ToolSchema derive only supports structs with named fields",
+            "Schema derive only supports structs with named fields",
         ));
     };
     reject_container_serde(&input.attrs)?;
@@ -96,7 +96,7 @@ fn impl_tool_schema(input: &DeriveInput) -> syn::Result<TokenStream2> {
             "tools need a doc comment; it is the description shown to the model",
         ));
     };
-    let ToolOptions { reason } = tool_options(&input.attrs)?;
+    let SchemaOptions { reason } = schema_options(&input.attrs)?;
     if reason {
         let reason = LitStr::new("reason", Span::call_site());
         schemas.push(quote! { {
@@ -107,7 +107,7 @@ fn impl_tool_schema(input: &DeriveInput) -> syn::Result<TokenStream2> {
         names.push(reason);
     }
     Ok(quote! {
-        impl ::tools::ToolSchema for #ident {
+        impl ::tools::Schema for #ident {
             const NAME: &'static str = #name;
             const DESCRIPTION: &'static str = #description;
 
@@ -140,12 +140,12 @@ fn snake_case(name: &str) -> String {
 }
 
 #[derive(Default)]
-struct ToolOptions {
+struct SchemaOptions {
     reason: bool,
 }
 
-fn tool_options(attrs: &[Attribute]) -> syn::Result<ToolOptions> {
-    let mut options = ToolOptions::default();
+fn schema_options(attrs: &[Attribute]) -> syn::Result<SchemaOptions> {
+    let mut options = SchemaOptions::default();
     for attr in attrs.iter().filter(|attr| attr.path().is_ident("tool")) {
         attr.parse_nested_meta(|meta| {
             if meta.path.is_ident("reason") {
@@ -165,7 +165,7 @@ fn reject_container_serde(attrs: &[Attribute]) -> syn::Result<()> {
             if meta.path().is_ident("rename_all") || meta.path().is_ident("default") {
                 return Err(syn::Error::new_spanned(
                     meta,
-                    "ToolSchema derive does not support this serde attribute",
+                    "Schema derive does not support this serde attribute",
                 ));
             }
         }
@@ -186,7 +186,7 @@ fn serde_rename(field: &Field) -> syn::Result<Option<String>> {
                 Ok(())
             } else {
                 Err(meta.error(
-                    "ToolSchema derive only supports `rename = \"...\"` in field serde attributes",
+                    "Schema derive only supports `rename = \"...\"` in field serde attributes",
                 ))
             }
         })?;

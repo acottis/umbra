@@ -4,7 +4,7 @@ use std::path::Path;
 use serde::Deserialize;
 use similar::TextDiff;
 use tokio::io::{AsyncBufReadExt, BufReader};
-use tools::{Confirm, Prepared, Tool, ToolSchema};
+use tools::{Confirm, Prepared, Schema, Tool};
 
 use super::Detail;
 
@@ -59,7 +59,7 @@ async fn write_text(path: &str, text: &str) -> Result<(), String> {
 }
 
 /// Read a file when given a full path and return a window of its lines. Lines longer than 2000 characters are truncated.
-#[derive(Deserialize, ToolSchema)]
+#[derive(Deserialize, Schema)]
 #[tool(reason)]
 pub struct ReadFile {
     /// Full path of the file to open.
@@ -114,7 +114,7 @@ impl Tool for ReadFile {
 }
 
 /// Create a file, or replace the whole contents of an existing one. Missing parent directories are created.
-#[derive(Deserialize, ToolSchema)]
+#[derive(Deserialize, Schema)]
 #[tool(reason)]
 pub struct WriteFile {
     /// Full path of the file to write.
@@ -150,7 +150,7 @@ impl Prepared for WriteFile {
 }
 
 /// Replace one exact occurrence of old_string with new_string in an existing file. Fails unless old_string matches exactly once.
-#[derive(Deserialize, ToolSchema)]
+#[derive(Deserialize, Schema)]
 #[tool(reason)]
 pub struct EditFile {
     /// Full path of the file to edit.
@@ -207,7 +207,7 @@ impl EditFile {
 }
 
 /// Delete a file. Fails if the path is a directory or does not exist.
-#[derive(Deserialize, ToolSchema)]
+#[derive(Deserialize, Schema)]
 #[tool(reason)]
 pub struct DeleteFile {
     /// Full path of the file to delete.

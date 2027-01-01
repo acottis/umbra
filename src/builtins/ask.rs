@@ -1,13 +1,13 @@
 use serde::Deserialize;
-use tools::{Tool, ToolSchema};
+use tools::{Schema, Tool};
 
-use super::{Detail, Pending, Step, ToolFuture};
+use super::{Detail, Pending, Step, StepFuture};
 use crate::chat::ToolCall;
 
 /// Ask the user a multiple choice question and wait for their answer.
 /// Use it when a decision is theirs to make. The user picks one option, or
 /// may reply with their own text instead.
-#[derive(Deserialize, ToolSchema)]
+#[derive(Deserialize, Schema)]
 pub struct AskUser {
     /// The question to show the user.
     question: String,
@@ -45,7 +45,7 @@ impl Tool for AskUser {
                 question: self.question,
                 options: self.options,
             },
-            resume: Box::new(|answer| -> ToolFuture {
+            resume: Box::new(|answer| -> StepFuture {
                 Box::pin(std::future::ready(Ok(Step::from(answer))))
             }),
         }))

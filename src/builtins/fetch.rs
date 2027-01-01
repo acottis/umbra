@@ -11,7 +11,7 @@ use reqwest::{
 };
 use scraper::{ElementRef, Html, Node};
 use serde::Deserialize;
-use tools::{Confirm, Output, Part, ToolSchema};
+use tools::{Confirm, Output, Part, Schema};
 
 const MAX_BYTES: usize = 15 * 1024 * 1024;
 const MAX_TEXT_BYTES: usize = 500 * 1024;
@@ -25,7 +25,7 @@ const MAX_TEXT_BYTES: usize = 500 * 1024;
 /// - For web search results as plain HTML, start at https://lite.duckduckgo.com/lite/?q=<query>.
 ///
 /// Fails on non-success status codes and content types that are neither text nor images.
-#[derive(Deserialize, ToolSchema)]
+#[derive(Deserialize, Schema)]
 #[tool(reason)]
 pub struct Fetch {
     /// URL to fetch.
