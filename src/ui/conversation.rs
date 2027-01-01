@@ -53,6 +53,14 @@ fn counted(line: Line<'static>, width: u16) -> (Line<'static>, usize) {
     (line, rows)
 }
 
+fn expand_key(msg: &Message) -> Option<&str> {
+    match msg {
+        Message::Thinking(t) => Some(&t.item_id),
+        Message::ToolOutput(out) => Some(&out.call_id),
+        _ => None,
+    }
+}
+
 fn source_text(msg: &Message) -> Cow<'_, str> {
     match msg {
         Message::Chat(m) => Cow::Borrowed(&m.text),
@@ -69,6 +77,7 @@ fn message_lines(
     expanded: bool,
     from: usize,
     dimmed: bool,
+    pending: bool,
     highlighter: &Highlighter,
     state: &mut MarkdownState,
 ) -> Vec<Line<'static>> {
@@ -170,6 +179,9 @@ fn message_lines(
         } else if let Some(reason) = &call.reason {
             lines.push(Line::styled(reason.arguments.clone(), dim));
         }
+        if pending {
+            lines.push(Line::styled("… running", dim));
+        }
     }
     lines.push(Line::default());
     lines
@@ -210,7 +222,8 @@ pub struct ConversationView {
     tail_state: Option<MarkdownState>,
     width: u16,
     diffs: usize,
-    expanded: HashSet<usize>,
+    expanded: HashSet<String>,
+    completed: HashSet<String>,
     scroll: u16,
     scroll_max: u16,
     total_rows: usize,
@@ -416,8 +429,9 @@ impl ConversationView {
         else {
             return;
         };
-        if !self.expanded.remove(&index) {
-            self.expanded.insert(index);
+        let key = expand_key(msg).unwrap().to_owned();
+        if !self.expanded.remove(&key) {
+            self.expanded.insert(key);
         }
         let fresh = self.layout_message(
             msg,
@@ -454,11 +468,6 @@ impl ConversationView {
         let unchanged = width == self.width && !rewind_changed && diffs == self.diffs;
         self.diffs = diffs;
         let stable = unchanged && messages.len() == self.layout.len();
-        let keep = if unchanged && messages.len() > self.layout.len() {
-            self.layout.len().saturating_sub(1)
-        } else {
-            0
-        };
         if messages.len() != self.layout.len() && (self.follow || self.scroll >= self.scroll_max) {
             self.follow = true;
         }
@@ -473,8 +482,15 @@ impl ConversationView {
             }
             return;
         }
-        self.layout.truncate(keep);
-        for (index, msg) in messages.iter().enumerate().skip(keep) {
+        self.completed = messages
+            .iter()
+            .filter_map(|msg| match msg {
+                Message::ToolOutput(out) => Some(out.call_id.clone()),
+                _ => None,
+            })
+            .collect();
+        self.layout.clear();
+        for (index, msg) in messages.iter().enumerate() {
             let mut state = highlighter.markdown_state();
             self.layout
                 .push(self.layout_message(msg, index, 0, highlighter, &mut state));
@@ -487,7 +503,7 @@ impl ConversationView {
     fn grow_tail(&mut self, msg: &Message, index: usize, highlighter: &Highlighter) {
         let appendable = match msg {
             Message::Chat(_) => true,
-            Message::Thinking(_) => self.expanded.contains(&index),
+            Message::Thinking(t) => self.expanded.contains(&t.item_id),
             _ => false,
         };
         let from = if appendable {
@@ -524,17 +540,14 @@ impl ConversationView {
         state: &mut MarkdownState,
     ) -> Vec<(Line<'static>, usize)> {
         let dimmed = self.rewind.is_some_and(|r| index >= r);
-        let mut lines: Vec<(Line<'static>, usize)> = message_lines(
-            msg,
-            self.expanded.contains(&index),
-            from,
-            dimmed,
-            highlighter,
-            state,
-        )
-        .into_iter()
-        .map(|line| counted(line, self.width))
-        .collect();
+        let pending =
+            matches!(msg, Message::ToolCall(call) if !self.completed.contains(&call.call_id));
+        let expanded = expand_key(msg).is_some_and(|key| self.expanded.contains(key));
+        let mut lines: Vec<(Line<'static>, usize)> =
+            message_lines(msg, expanded, from, dimmed, pending, highlighter, state)
+                .into_iter()
+                .map(|line| counted(line, self.width))
+                .collect();
         if dimmed && from == 0 && self.rewind == Some(index) {
             lines.insert(
                 0,

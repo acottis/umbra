@@ -190,7 +190,13 @@ impl Chat {
     }
 
     pub fn record_tool_output(&mut self, output: ToolOutput) {
-        self.push(Message::ToolOutput(output));
+        let Some(at) = self.messages.iter().position(
+            |message| matches!(message, Message::ToolCall(call) if call.call_id == output.call_id),
+        ) else {
+            self.push(Message::ToolOutput(output));
+            return;
+        };
+        self.messages.insert(at + 1, Message::ToolOutput(output));
     }
 
     pub fn append_delta(&mut self, text: &str) {
