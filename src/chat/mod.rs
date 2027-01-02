@@ -26,18 +26,18 @@ pub struct ToolCall {
     pub id: Option<String>,
     #[serde(skip)]
     pub diff: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(skip)]
     pub reason: Option<Reason>,
 }
 
-#[derive(Serialize, Deserialize)]
+#[derive(Clone, Serialize, Deserialize)]
 pub enum Outcome {
     Done(Output),
     Failed(String),
     Declined,
 }
 
-#[derive(Serialize, Deserialize)]
+#[derive(Clone, Serialize, Deserialize)]
 pub struct ToolOutput {
     pub call_id: String,
     pub name: String,
@@ -67,7 +67,7 @@ impl ToolOutput {
     }
 }
 
-#[derive(Serialize, Deserialize)]
+#[derive(Clone, Serialize, Deserialize)]
 pub struct Thinking {
     pub item_id: String,
     pub text: String,
@@ -80,14 +80,14 @@ pub struct Image {
     pub data_url: String,
 }
 
-#[derive(Serialize, Deserialize)]
+#[derive(Clone, Serialize, Deserialize)]
 pub struct ChatMessage {
     pub role: Role,
     pub text: String,
     pub images: Vec<Image>,
 }
 
-#[derive(Serialize, Deserialize)]
+#[derive(Clone, Serialize, Deserialize)]
 pub enum Message {
     Chat(ChatMessage),
     Thinking(Thinking),

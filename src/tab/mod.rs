@@ -58,7 +58,7 @@ impl Tab {
             input_state: InputBoxState::default(),
             view: ConversationView::default(),
             completer: Completer::default(),
-            turn: Turn::new(id, tx, tools),
+            turn: Turn::new(id, tx, tools, Arc::clone(&registry)),
             model,
             pending_images: Vec::new(),
             rewind: None,
@@ -250,7 +250,7 @@ impl Tab {
     }
 
     pub fn save(&mut self, name: Option<String>) {
-        if self.chat.is_streaming() {
+        if self.chat.is_streaming() || self.turn.awaiting_approval() {
             self.chat
                 .notice("can't save while a turn is running".to_string());
             return;
@@ -258,7 +258,24 @@ impl Tab {
         let name = name
             .or_else(|| self.session_name.clone())
             .unwrap_or_else(session::timestamp_name);
-        match session::save(&name, self.chat.messages()) {
+        let messages: Vec<Message> = self
+            .chat
+            .messages()
+            .iter()
+            .filter(|m| match m {
+                Message::Notice(_) | Message::Error(_) => false,
+                Message::Chat(m) => !m.text.is_empty() || !m.images.is_empty(),
+                _ => true,
+            })
+            .cloned()
+            .collect();
+        let session = Session {
+            model: self.model.name().to_string(),
+            effort: self.model.effort_label().to_string(),
+            mode: self.chat.tools.label().to_string(),
+            messages,
+        };
+        match session::save(&name, &session) {
             Ok(path) => {
                 self.chat.notice(format!("saved {}", path.display()));
                 self.session_name = Some(name);
@@ -270,6 +287,7 @@ impl Tab {
     pub fn restore(&mut self, name: String, session: Session) {
         self.clear();
         self.chat.extend(session.messages);
+        self.chat.tools.set_mode(&session.mode);
         self.session_name = Some(name);
     }
 

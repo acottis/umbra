@@ -60,14 +60,14 @@ pub trait Tool: Schema + DeserializeOwned + Send + 'static {
 }
 
 /// One piece of content sent back to the model. Images are base64 data URLs.
-#[derive(Serialize, Deserialize)]
+#[derive(Clone, Serialize, Deserialize)]
 pub enum Part {
     Text(String),
     Image(String),
 }
 
 /// What a finished tool call produced, whichever tool it was.
-#[derive(Serialize, Deserialize)]
+#[derive(Clone, Serialize, Deserialize)]
 pub struct Output {
     pub parts: Vec<Part>,
 }

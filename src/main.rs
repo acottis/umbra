@@ -226,10 +226,14 @@ impl App {
             }
             Command::Load(Some(name)) => match session::load(&name) {
                 Ok(session) => {
-                    if !self.active_tab().chat.messages().is_empty() {
-                        self.new_tab();
-                    }
+                    let model = session.model.clone();
+                    let effort = session.effort.clone();
                     self.active_tab().restore(name, session);
+                    if self.llm.has_model(&model) {
+                        self.active_tab().model = Model::new(model);
+                        let _ = self.active_tab().model.set_effort(&effort);
+                        self.load_model_info();
+                    }
                 }
                 Err(e) => self.active_tab().chat.notice(e),
             },

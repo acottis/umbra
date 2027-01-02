@@ -10,6 +10,7 @@ use crate::builtins::{Detail, Registry, Step, StepFuture};
 use crate::chat::{Chat, Outcome, ToolCall, ToolOutput};
 use crate::client::{LlmClient, Model, StreamEvent, Usage};
 use crate::event::AppEvent;
+use crate::skills::SkillRegistry;
 pub use approval::Approval;
 use approval::Job;
 pub use editor::Editor;
@@ -35,12 +36,18 @@ pub struct Turn {
     id: u64,
     tx: UnboundedSender<AppEvent>,
     tools: Arc<Registry>,
+    skills: Arc<SkillRegistry>,
     context_used: Option<u32>,
     totals: Usage,
 }
 
 impl Turn {
-    pub fn new(id: u64, tx: UnboundedSender<AppEvent>, tools: Arc<Registry>) -> Self {
+    pub fn new(
+        id: u64,
+        tx: UnboundedSender<AppEvent>,
+        tools: Arc<Registry>,
+        skills: Arc<SkillRegistry>,
+    ) -> Self {
         Self {
             approval: Approval::default(),
             collected: Vec::new(),
@@ -50,6 +57,7 @@ impl Turn {
             id,
             tx,
             tools,
+            skills,
             context_used: None,
             totals: Usage::default(),
         }
@@ -124,7 +132,7 @@ impl Turn {
             model,
             chat.messages(),
             self.tools.specs(),
-            &chat.tools.instruction(),
+            &chat.tools.instruction(&self.skills),
             move |event| stream(TurnEvent::Stream(event)),
         );
         self.tasks.spawn(async move {

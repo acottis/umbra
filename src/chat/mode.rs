@@ -1,5 +1,7 @@
 use ratatui::style::Color;
 
+use crate::skills::SkillRegistry;
+
 #[derive(Clone, Copy, Default, PartialEq)]
 enum Mode {
     Agent,
@@ -30,6 +32,15 @@ impl Tools {
         }
     }
 
+    pub fn set_mode(&mut self, mode: &str) {
+        self.mode = match mode {
+            "agent" => Mode::Agent,
+            "ask" => Mode::Ask,
+            "plan" => Mode::Plan,
+            _ => self.mode,
+        };
+    }
+
     pub fn color(&self) -> Color {
         match self.mode {
             Mode::Agent => Color::Green,
@@ -46,8 +57,8 @@ impl Tools {
         }
     }
 
-    pub fn instruction(&self) -> String {
-        let tools = match self.mode {
+    pub fn instruction(&self, skills: &SkillRegistry) -> String {
+        let mut instruction = match self.mode {
             Mode::Plan => {
                 "Plan mode is active. Only read-only tools are available: `read_file`, `glob`, `ask_user`, and `current_datetime`. Discuss the plan with the user and do not make changes yet."
             }
@@ -57,10 +68,15 @@ impl Tools {
             Mode::Ask => {
                 "Tools have been disabled, check the active tool list before trying to call any."
             }
-        };
-        match std::env::current_dir() {
-            Ok(dir) => format!("{tools}\nCurrent working directory: {}", dir.display()),
-            Err(_) => tools.to_string(),
         }
+        .to_string();
+        if let Ok(dir) = std::env::current_dir() {
+            instruction.push_str(&format!("\nCurrent working directory: {}", dir.display()));
+        }
+        if !matches!(self.mode, Mode::Ask) && skills.has_skills() {
+            instruction.push_str("\n\n");
+            instruction.push_str(&skills.listing());
+        }
+        instruction
     }
 }

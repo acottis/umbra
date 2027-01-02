@@ -1,18 +1,17 @@
 use std::path::PathBuf;
 
-use serde::Deserialize;
-use serde_json::json;
+use serde::{Deserialize, Serialize};
 use time::OffsetDateTime;
 use time::format_description::well_known::Rfc3339;
 
 use crate::chat::Message;
 use crate::paths::home_dir;
 
-const VERSION: u32 = 2;
-
-#[derive(Deserialize)]
+#[derive(Serialize, Deserialize)]
 pub struct Session {
-    version: u32,
+    pub model: String,
+    pub effort: String,
+    pub mode: String,
     pub messages: Vec<Message>,
 }
 
@@ -22,8 +21,15 @@ fn dir() -> Result<PathBuf, String> {
         .ok_or_else(|| "no home directory".to_string())
 }
 
+fn valid_name(name: &str) -> bool {
+    !name.is_empty()
+        && !name.starts_with('.')
+        && !name.contains(['/', '\\'])
+        && !name.chars().any(|c| c.is_whitespace() || c.is_control())
+}
+
 fn path(name: &str) -> Result<PathBuf, String> {
-    if name.is_empty() || name.starts_with('.') || name.contains(['/', '\\']) {
+    if !valid_name(name) {
         return Err(format!("invalid session name: {name}"));
     }
     Ok(dir()?.join(format!("{name}.json")))
@@ -39,6 +45,7 @@ pub fn names() -> Vec<String> {
         .map(|entry| entry.path())
         .filter(|path| path.extension().is_some_and(|ext| ext == "json"))
         .filter_map(|path| Some(path.file_stem()?.to_str()?.to_string()))
+        .filter(|name| valid_name(name))
         .collect();
     names.sort();
     names
@@ -51,13 +58,9 @@ pub fn timestamp_name() -> String {
     now.chars().take(19).collect::<String>().replace(':', "-")
 }
 
-pub fn save(name: &str, messages: &[Message]) -> Result<PathBuf, String> {
+pub fn save(name: &str, session: &Session) -> Result<PathBuf, String> {
     let path = path(name)?;
-    let session = json!({
-        "version": VERSION,
-        "messages": messages,
-    });
-    let text = serde_json::to_string_pretty(&session).map_err(|e| e.to_string())?;
+    let text = serde_json::to_string_pretty(session).map_err(|e| e.to_string())?;
     std::fs::create_dir_all(dir()?).map_err(|e| e.to_string())?;
     std::fs::write(&path, text).map_err(|e| format!("{}: {e}", path.display()))?;
     Ok(path)
@@ -66,14 +69,5 @@ pub fn save(name: &str, messages: &[Message]) -> Result<PathBuf, String> {
 pub fn load(name: &str) -> Result<Session, String> {
     let path = path(name)?;
     let text = std::fs::read_to_string(&path).map_err(|e| format!("{}: {e}", path.display()))?;
-    let session: Session =
-        serde_json::from_str(&text).map_err(|e| format!("{}: {e}", path.display()))?;
-    if session.version != VERSION {
-        return Err(format!(
-            "{}: unsupported session version {}",
-            path.display(),
-            session.version
-        ));
-    }
-    Ok(session)
+    serde_json::from_str(&text).map_err(|e| format!("{}: {e}", path.display()))
 }
