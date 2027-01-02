@@ -30,7 +30,6 @@ pub struct Turn {
     pub approval: Approval,
     collected: Vec<ToolCall>,
     running: usize,
-    outputs: Vec<ToolOutput>,
     tasks: JoinSet<()>,
     epoch: u64,
     id: u64,
@@ -46,7 +45,6 @@ impl Turn {
             approval: Approval::default(),
             collected: Vec::new(),
             running: 0,
-            outputs: Vec::new(),
             tasks: JoinSet::new(),
             epoch: 0,
             id,
@@ -100,7 +98,7 @@ impl Turn {
         let (job, pending) = self.approval.take();
         match answer {
             Some(answer) => self.run(job, (pending.resume)(answer)),
-            None => self.output(job, Outcome::Declined),
+            None => self.output(job, Outcome::Declined, chat),
         }
         self.settle(chat, llm, model);
     }
@@ -138,7 +136,6 @@ impl Turn {
         self.approval = Approval::default();
         self.collected.clear();
         self.running = 0;
-        self.outputs.clear();
         self.context_used = None;
     }
 
@@ -187,8 +184,8 @@ impl Turn {
                         }
                         self.approval.push(job, pending);
                     }
-                    Ok(Step::Done(output)) => self.output(job, Outcome::Done(output)),
-                    Err(e) => self.output(job, Outcome::Failed(e)),
+                    Ok(Step::Done(output)) => self.output(job, Outcome::Done(output), chat),
+                    Err(e) => self.output(job, Outcome::Failed(e), chat),
                 }
                 self.settle(chat, llm, model);
             }
@@ -227,8 +224,8 @@ impl Turn {
         });
     }
 
-    fn output(&mut self, job: Job, outcome: Outcome) {
-        self.outputs.push(ToolOutput {
+    fn output(&mut self, job: Job, outcome: Outcome, chat: &mut Chat) {
+        chat.record_tool_output(ToolOutput {
             call_id: job.call.call_id,
             name: job.call.name,
             outcome,
@@ -241,9 +238,6 @@ impl Turn {
             return;
         }
         chat.end_turn();
-        for output in std::mem::take(&mut self.outputs) {
-            chat.record_tool_output(output);
-        }
         self.start(chat, llm, model);
     }
 }
